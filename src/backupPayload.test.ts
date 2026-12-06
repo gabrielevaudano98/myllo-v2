@@ -32,3 +32,22 @@ test('rifiuta un PDF con hash divergente e un archivio con ID duplicati', async 
   backup.drafts.push(backup.drafts[0])
   await assert.rejects(parseLocalBackup(JSON.stringify(backup)), BackupPayloadError)
 })
+
+test('il formato v2 conserva listino e clienti e continua a leggere v1', async () => {
+  const prior = await fixture()
+  assert.equal((await parseLocalBackup(JSON.stringify(prior))).catalog, undefined)
+  const next = {
+    ...prior, version: 2,
+    catalog: [{ id: 'list-1', unit: 'fixed', name: 'Sopralluogo', price: '0' }],
+    settings: { crm: {
+      revision: 1,
+      clients: [{ id: 'client', name: 'Cliente prova', email: '', phone: '' }],
+      jobs: [{ id: 'job', clientId: 'client', title: 'Tinteggiatura', location: '', notes: '', channel: 'none', createdAt: 1 }],
+    } },
+  }
+  const recovered = await parseLocalBackup(JSON.stringify(next))
+  assert.equal(recovered.catalog?.[0].price, '0')
+  assert.equal(recovered.settings?.crm?.jobs[0].clientId, 'client')
+  next.catalog.push(next.catalog[0])
+  await assert.rejects(parseLocalBackup(JSON.stringify(next)), BackupPayloadError)
+})

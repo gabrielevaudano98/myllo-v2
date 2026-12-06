@@ -37,7 +37,7 @@ test('mantiene il preventivo a corpo da €350 salvato prima delle nuove unità'
   const draft = { ...newDraft('flat'), title: 'Ritocchi', flat: [{ id: 'legacy', label: 'Lavoro', price: '350' }] }
   const result = estimate(draft)
   assert.equal(result.total, 35000)
-  assert.equal(result.version, 3)
+  assert.equal(result.version, 4)
   assert.equal(previewProblem(draft), null)
 })
 
@@ -164,4 +164,19 @@ test('le misure incomplete bloccano solo le voci collegate, lasciando intatte le
   room.measures.openings[0].width = '1'
   room.measures.height = '3'
   assert.deepEqual(estimate(draft).rows.map(row => row.quantity), [4000, 600])
+})
+
+test('una superficie esterna condivisa ricalcola solo le voci collegate, senza una stanza', () => {
+  const draft = { ...newDraft('flat'), title: 'Facciata', externalArea: '12,5' }
+  draft.flat = [
+    { id: 'a', label: 'Preparazione', unit: 'sqm', price: '4', quantitySource: 'external' },
+    { id: 'b', label: 'Finitura', unit: 'sqm', price: '8', quantitySource: 'external' },
+    { id: 'c', label: 'Muretto', unit: 'sqm', price: '5', quantity: '3' },
+  ]
+  assert.equal(estimate(draft).total, 16500)
+  draft.externalArea = '15'
+  assert.equal(estimate(draft).total, 19500)
+  draft.externalArea = ''
+  assert.equal(previewProblem(draft)?.field, 'external-area')
+  assert.equal(estimate(draft).ready, 1)
 })

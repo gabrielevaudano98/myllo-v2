@@ -11,7 +11,7 @@ function base64(bytes: Uint8Array): string {
 }
 
 export async function exportLocalBackup(password: string): Promise<Blob> {
-  const { drafts, documents } = await readLocalArchive()
+  const { drafts, documents, catalog, settings } = await readLocalArchive()
   if (documents.reduce((total, item) => total + item.pdf.size, 0) > MAX_BACKUP_PAYLOAD_BYTES * 3 / 4) {
     throw new Error('backup-size')
   }
@@ -20,12 +20,12 @@ export async function exportLocalBackup(password: string): Promise<Blob> {
     const { pdf, ...metadata } = document
     portable.push({ ...metadata, pdfBase64: base64(new Uint8Array(await pdf.arrayBuffer())) })
   }
-  const payload = JSON.stringify({ format: 'myllo-local-backup', version: 1, exportedAt: Date.now(), drafts, documents: portable })
+  const payload = JSON.stringify({ format: 'myllo-local-backup', version: 2, catalog, settings, exportedAt: Date.now(), drafts, documents: portable })
   await parseLocalBackup(payload)
   return encodeBackup(payload, password)
 }
 
 export async function restoreLocalBackup(file: Blob, password: string) {
   const archive = await parseLocalBackup(await decodeBackup(file, password))
-  return mergeLocalArchive(archive.drafts, archive.documents)
+  return mergeLocalArchive(archive)
 }

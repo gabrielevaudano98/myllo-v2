@@ -29,3 +29,11 @@ Dall’anteprima usa **Archivia PDF** per conservare i byte originali e il rifer
 Da **Backup e ripristino**, esporta le bozze e i PDF archiviati con una passphrase di almeno 10 caratteri. Conserva file e passphrase separatamente. Il ripristino controlla il contenuto prima di scrivere e conserva gli elementi già presenti con lo stesso identificativo. Il formato del pilot accetta fino a 10 MiB di contenuto prima della cifratura.
 
 Per Android esegui `npm run build` e `npx cap sync android`. Il progetto usa Capacitor 8 e Java 21. Android SDK e un dispositivo o emulatore sono necessari per compilazione e collaudo con rete disattivata. Il package `it.myllo.pilot` è provvisorio.
+
+## Listino e richieste
+
+**Listino personale** gestisce voci e suggerimenti senza prezzo. Dai preventivi **Aggiungi da listino** copia i dati in una nuova voce. La modifica della tariffa nel listino vale per gli inserimenti successivi.
+
+**Clienti e richieste** registra gli interventi e i canali di origine, mostra i richiami arretrati, di oggi e futuri e apre le bozze collegate alla richiesta. L’apertura del telefono o dell’email rimanda alla rispettiva app. Gli esiti commerciali per revisione e le integrazioni di messaggistica sono nel backlog.
+
+Il backup versione 2 include anche listino, impostazione di presentazione e dati locali di clienti e richieste. Può importare copie create in versione 1.

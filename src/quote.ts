@@ -1,7 +1,7 @@
 export type Mode = 'flat' | 'room'
 export type Unit = 'fixed' | 'sqm' | 'hour'
 export type Line = { id: string; label: string; price: string }
-export type WorkLine = Line & { unit?: Unit; quantity?: string }
+export type WorkLine = Line & { unit?: Unit; quantity?: string; quantitySource?: 'external' }
 export type Surface = 'walls' | 'ceiling'
 export type AreaSource = { surface: Surface } | { replaces: string }
 export type Opening = { id: string; width: string; height: string }
@@ -22,6 +22,8 @@ export type Draft = {
   mode: Mode
   title: string
   client: string
+  jobId?: string
+  externalArea?: string
   presentation?: Presentation
   discount?: string
   flat: WorkLine[]
@@ -51,7 +53,7 @@ export const euro = (value: number) => {
   const cents = BigInt(value)
   return `€ ${wholeFormat.format(cents / 100n)},${String(cents % 100n).padStart(2, '0')}`
 }
-export const calculationVersion = 3 as const
+export const calculationVersion = 4 as const
 export const displayTitle = (draft: Draft) => draft.title.trim() || 'Preventivo senza titolo'
 
 export function hundredths(raw: string): number | null {
@@ -121,16 +123,22 @@ function measuredRows(room: Room) {
 }
 
 export function estimate(draft: Draft) {
-  function row(line: Line, unit: Unit, quantity: number | null, room?: Room) {
+  function row(line: Line, unit: Unit, quantity: number | null, room?: Room, external = false) {
     const rate = hundredths(line.price)
     const amount = quantity !== null && rate !== null
       ? Number((BigInt(rate) * BigInt(quantity) + 50n) / 100n)
       : null
-    return { line, room, unit, quantity, validQuantity: quantity !== null, rate, amount }
+    return { line, room, unit, quantity, validQuantity: quantity !== null, external, rate, amount }
   }
   const rows = [
-    ...draft.flat.filter(line => [line.label, line.price, line.unit && line.unit !== 'fixed' ? line.quantity : ''].some(value => value?.trim()))
-      .map(line => row(line, line.unit ?? 'fixed', !line.unit || line.unit === 'fixed' ? 100 : hundredths(line.quantity ?? ''))),
+    ...draft.flat.filter(line => line.quantitySource || [line.label, line.price,
+      line.unit && line.unit !== 'fixed' ? line.quantity : ''].some(value => value?.trim()))
+      .map(line => {
+        const unit = line.unit ?? 'fixed'
+        const external = unit === 'sqm' && line.quantitySource === 'external'
+        const measured = hundredths(external ? draft.externalArea ?? '' : line.quantity ?? '')
+        return row(line, unit, unit === 'fixed' ? 100 : external && !measured ? null : measured, undefined, external)
+      }),
     ...draft.rooms.flatMap(room => measuredRows(room)
       .filter(({ line }) => line.source || [line.label, line.price, line.area].some(value => value.trim()))
       .map(({ line, quantity }) => row(line, 'sqm', quantity, room))),
@@ -158,7 +166,7 @@ export function previewProblem(draft: Draft) {
   const { rows, overflow, invalidDiscount } = estimate(draft)
   if (overflow) return { message: 'Il totale supera l’importo supportato.', field: 'works' }
   if (!rows.length) return { message: 'Aggiungi almeno una lavorazione.', field: 'works' }
-  for (const { line, room, validQuantity, rate } of rows) {
+  for (const { line, room, validQuantity, rate, external } of rows) {
     if (room && !room.name.trim()) return { message: 'Dai un nome all’ambiente.', field: `room-${room.id}` }
     if (!line.label.trim()) return { message: 'Dai un nome alla lavorazione.', field: `name-${line.id}` }
     if (!validQuantity && room) {
@@ -169,6 +177,7 @@ export function previewProblem(draft: Draft) {
       }
       return { message: 'Inserisci una superficie maggiore di zero con al massimo due decimali.', field: `area-${line.id}` }
     }
+    if (!validQuantity && external) return { message: 'Inserisci la superficie esterna condivisa in m².', field: 'external-area' }
     if (!validQuantity) return { message: 'Inserisci una quantità con al massimo due decimali.', field: `quantity-${line.id}` }
     if (rate === null) return { message: 'Inserisci un prezzo valido con al massimo due decimali.', field: `price-${line.id}` }
   }

@@ -38,7 +38,7 @@ export function BackupPanel({ onRestored }: { onRestored: () => void }) {
       } else if (file) {
         const result = await restoreLocalBackup(file, password)
         onRestored()
-        setNotice(`Bozze importate: ${result.drafts}. PDF importati: ${result.documents}. Elementi già presenti mantenuti: ${result.skipped}.${result.conflicts ? ` Conflitti: ${result.conflicts}. Sono state mantenute le versioni locali. Le altre versioni restano nel file di backup.` : ''}`)
+        setNotice(`Bozze importate: ${result.drafts}. PDF importati: ${result.documents}. ${result.addedCatalog || result.addedClients || result.addedJobs ? `Voci di listino: ${result.addedCatalog}. Contatti: ${result.addedClients}. Richieste: ${result.addedJobs}. ` : ''}Elementi già presenti mantenuti: ${result.skipped}.${result.conflicts ? ` Conflitti: ${result.conflicts}. Sono state mantenute le versioni locali. Le altre versioni restano nel file di backup.` : ''}`)
       }
       setPassword('')
       setConfirmed('')
@@ -73,8 +73,8 @@ export function BackupPanel({ onRestored }: { onRestored: () => void }) {
         </button>)}
       </div>
       <form className="backup-form" onSubmit={event => { event.preventDefault(); void submit() }}>
-        <p>{mode === 'export' ? 'Bozze e PDF verranno protetti da una passphrase. Ti servirà per il ripristino.'
-          : 'Le bozze e i PDF già presenti sul dispositivo verranno conservati.'}</p>
+        <p>{mode === 'export' ? 'Bozze, PDF, listino e clienti verranno protetti da una passphrase. Ti servirà per il ripristino.'
+          : 'I dati già presenti sul dispositivo verranno conservati.'}</p>
         {mode === 'import' && <label>File di backup<input ref={picker} type="file" accept=".myllo,application/octet-stream" disabled={busy}
           onChange={event => setFile(event.target.files?.[0])} /></label>}
         <label>Passphrase<input type="password" autoComplete={mode === 'export' ? 'new-password' : 'current-password'}

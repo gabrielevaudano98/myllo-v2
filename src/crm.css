@@ -1,0 +1,22 @@
+.crm-panel .page-head h1 { min-width: 0 }
+.crm-card { padding: clamp(var(--s4), 2vw, var(--s6)); overflow-wrap: anywhere }
+.crm-fields, .crm-lists { display: grid; gap: var(--s4); min-width: 0 }
+.crm-fields fieldset { border: 0; margin: 0; min-width: 0; padding: 0 }
+.crm-field { display: grid; align-content: start; gap: var(--s1); min-width: 0 }
+.crm-card select, .crm-card textarea {
+  width: 100%; min-height: var(--touch); min-width: 0;
+  padding: var(--s2) var(--s3); border: 0; border-radius: var(--r-control);
+  background: var(--fill); color: var(--ink); font: inherit;
+}
+.crm-card textarea { resize: vertical }
+.crm-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: var(--s3) }
+.crm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) }
+.crm-contact { justify-self: start }
+.crm-client-details { padding-left: var(--s3); border-left: 1px solid var(--divider) }
+.crm-tabs, .crm-notice { margin-bottom: var(--s4) }
+.crm-lists section h2 { margin-bottom: var(--s2) }
+.crm-arrow { margin-right: var(--s1); color: var(--muted) }
+.crm-details { margin: 0; display: grid; gap: var(--s3) }
+.crm-details div { display: grid; gap: var(--s1) }
+.crm-details dt { font-size: .83rem; color: var(--muted) }
+.crm-details dd { margin: 0; white-space: pre-wrap }

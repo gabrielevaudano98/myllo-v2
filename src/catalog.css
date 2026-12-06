@@ -1,0 +1,34 @@
+.catalog-open { justify-self: start }
+.catalog-dialog { width: min(42rem, calc(100% - 32px)); max-height: min(90dvh, 58rem); overflow-y: auto }
+.catalog-head { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); flex-wrap: wrap }
+.catalog-head h2 { font-size: clamp(1.5rem, 3vw, 2rem) }
+.catalog-intro { color: var(--muted); margin-top: var(--s2); max-width: 60ch }
+.catalog-form { display: grid; gap: var(--s3); margin-top: var(--s5); padding: var(--s4); background: var(--surface); border-radius: var(--r-group) }
+.catalog-form h3 { margin-bottom: var(--s1) }
+.catalog-form select { width: 100%; min-height: var(--touch); margin-top: var(--s1); padding: var(--s2) var(--s3); border: 0; border-radius: var(--r-control); background: var(--fill) }
+.catalog-form label .muted { font-size: .78rem; font-weight: 450 }
+.catalog-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3) }
+.catalog-form-actions,.catalog-item-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) }
+.catalog-form-actions { justify-content: end }
+.catalog-error { padding: var(--s2) var(--s3); border-radius: var(--r-control); background: var(--error-bg); color: var(--error); font-size: .9rem }
+.catalog-list { margin-top: var(--s6) }
+.catalog-list-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s2); margin-bottom: var(--s2) }
+.catalog-list-head span { color: var(--muted); font-size: .85rem }
+.catalog-item { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); padding-block: var(--s3); border-top: 1px solid var(--divider) }
+.catalog-item-main { display: grid; gap: 2px; min-width: 0 }
+.catalog-item-main strong { overflow-wrap: anywhere }
+.catalog-item-main span { color: var(--muted); font-size: .87rem }
+.catalog-item-actions { justify-content: end; flex-shrink: 0 }
+.catalog-item-actions .action { min-height: 40px; padding-inline: var(--s3); font-size: .84rem }
+.catalog-text-action { min-height: 40px; padding-inline: var(--s2); border-radius: var(--r-control); background: transparent; color: var(--muted); font-size: .82rem; font-weight: 650 }
+.catalog-text-action:hover { background: var(--fill); color: var(--ink) }
+.catalog-empty { padding: var(--s4); border-radius: var(--r-control); background: var(--surface); color: var(--muted) }
+@media (max-width: 640px) {
+  .catalog-fields { grid-template-columns: 1fr }
+  .catalog-item { align-items: flex-start; flex-direction: column }
+  .catalog-item-actions { justify-content: flex-start }
+  .catalog-item-actions .action { min-width: 8rem }
+}
+.catalog-suggestions { margin-block: var(--s3) }
+.catalog-suggestions summary { min-height: 44px; cursor: pointer; padding: var(--s2) 0 }
+.catalog-suggestions ul { padding: 0; list-style: none }

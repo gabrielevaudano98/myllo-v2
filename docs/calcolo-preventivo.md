@@ -27,3 +27,11 @@ Essenziale e Fascia verde usano le righe dello stesso risultato di calcolo. Chi 
 «Archivia PDF» salva la bozza e aggiunge il documento nella stessa transazione IndexedDB. Il record conserva proiezione cliente, risultato presentato, profilo, versioni di calcolo e renderer, revisione della bozza, riferimento UUID e SHA-256 dei byte. Il riferimento locale è provvisorio per il pilot. La pubblicazione e la numerazione commerciale vanno chiuse prima di usare dati reali. Una modifica alla bozza può generare una nuova copia. L’archivio riscarica l’originale dopo il controllo SHA-256.
 
 Il generatore usa font Archivo locali e il bundle funziona senza rete dopo il primo caricamento Web. Il font copre l’italiano. Un carattere che manca nel font impedisce l’emissione e conserva la bozza. La stampa dell’anteprima resta disponibile.
+
+## Listino e superficie esterna
+
+Una voce di listino può avere un prezzo facoltativo, anche zero, con unità a corpo, m² o ora. Aggiungerla copia nome, unità e tariffa nella bozza. Modifica e archiviazione del listino lasciano intatte le righe copiate. I suggerimenti iniziali sono sempre senza prezzo.
+
+Per un lavoro esterno, indica una sola superficie e collega le voci a m² che la usano. Il ricalcolo aggiorna solo quelle voci. Una riga con quantità manuale conserva la sua misura.
+
+Nell’anteprima «Usa per i prossimi preventivi» salva lo stile e la visibilità come impostazione del dispositivo. Le bozze nuove ne ricevono una copia e possono usare opzioni diverse.

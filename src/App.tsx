@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { CatalogPanel } from './CatalogPanel'
+import { CrmPanel } from './CrmPanel'
+import type { CatalogItem } from './catalog'
+import { initialCrm, type CrmClient, type CrmJob, type CrmState } from './crm'
 import { BackupPanel } from './BackupPanel'
 import { downloadLocalFile } from './localFiles'
-import { ArchiveUpgradeBlocked, DraftConflict, listDocuments, listDrafts, saveDraft } from './drafts'
+import { ArchiveUpgradeBlocked, DraftConflict, archiveCatalogItem, listCatalog, listDocuments, listDrafts, loadWorkspaceSettings, saveCatalogItem, saveCrm, saveDraft, savePreferredPresentation } from './drafts'
 import { pdfDigest, prepareDocument, visibleQuote, type ArchivedDocument } from './documents'
 import { blankMeasures, defaultPresentation, displayTitle, estimate, euro, newDraft, newLine, newRoom, previewProblem, quantityText, roomSurfaces, type Draft, type Room, type RoomMeasures, type Presentation, type WorkLine, type MeasuredLine, type Mode, type Unit } from './quote'
 
-type Screen = 'home' | 'editor' | 'preview'
+type Screen = 'home' | 'editor' | 'preview' | 'crm'
 type Feedback = { message: string; error: boolean }
 
 function ChoiceDialog({ label, open, onClose, children }: { label: string; open: boolean; onClose: () => void; children: ReactNode }) {
@@ -24,6 +28,10 @@ function ChoiceDialog({ label, open, onClose, children }: { label: string; open:
 export function App() {
   const [screen, setScreen] = useState<Screen>('home')
   const [drafts, setDrafts] = useState<Draft[]>([])
+  const [catalog, setCatalog] = useState<CatalogItem[]>([])
+  const [crm, setCrm] = useState(initialCrm)
+  const [preferredPresentation, setPreferredPresentation] = useState<Presentation>()
+  const fromJob = useRef<{ job: CrmJob; client?: CrmClient } | undefined>(undefined)
   const [archive, setArchive] = useState<ArchivedDocument[]>([])
   const [archived, setArchived] = useState<ArchivedDocument | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -43,7 +51,10 @@ export function App() {
 
   function refresh(showLoading = true) {
     if (showLoading) setStorage('loading')
-    Promise.all([listDrafts(), listDocuments()]).then(([draftList, documents]) => {
+    Promise.all([listDrafts(), listDocuments(), listCatalog(), loadWorkspaceSettings()]).then(([draftList, documents, items, settings]) => {
+      setCatalog(items)
+      setCrm(settings.crm ?? initialCrm)
+      setPreferredPresentation(settings.preferredPresentation)
       setDrafts(draftList)
       setArchive(documents)
       setStorageBlocked(false)
@@ -93,6 +104,53 @@ export function App() {
     setDirty(false)
     setNotice(null)
     setScreen('home')
+  }
+
+  function startDraft(mode: Mode) {
+    const linked = fromJob.current
+    fromJob.current = undefined
+    const base = newDraft(mode)
+    edit({
+      ...base,
+      ...(preferredPresentation ? { presentation: preferredPresentation } : {}),
+      ...(linked ? {
+        jobId: linked.job.id,
+        title: linked.job.title,
+        client: linked.client?.name ?? '',
+      } : {}),
+    })
+  }
+
+  async function updateCatalog(item: CatalogItem) {
+    await saveCatalogItem(item)
+    setCatalog(await listCatalog())
+  }
+
+  async function removeCatalog(id: string) {
+    await archiveCatalogItem(id)
+    setCatalog(await listCatalog())
+  }
+
+  async function updateCrm(state: CrmState) {
+    try {
+      setCrm(await saveCrm(state))
+    } catch (error) {
+      if (error instanceof DraftConflict) {
+        setCrm((await loadWorkspaceSettings()).crm ?? initialCrm)
+        throw new Error('Dati aggiornati in un’altra scheda. Controlla le modifiche e riprova.')
+      }
+      throw error
+    }
+  }
+
+  async function setCurrentPresentationAsPreferred() {
+    try {
+      await savePreferredPresentation(presentation)
+      setPreferredPresentation(presentation)
+      setNotice({ message: 'Stile salvato per i prossimi preventivi.', error: false })
+    } catch {
+      setNotice({ message: 'Non è stato possibile salvare lo stile preferito.', error: true })
+    }
   }
 
   function edit(value: Draft) {
@@ -279,12 +337,17 @@ export function App() {
         {!('area' in line) && <label>Unità di prezzo
           <select value={unit} onChange={event => {
             const nextUnit = event.target.value as Unit
-            if (nextUnit !== unit) revise({ unit: nextUnit, quantity: '' })
+            if (nextUnit !== unit) revise({ unit: nextUnit, quantity: '', quantitySource: undefined })
           }}>
             <option value="fixed">A corpo</option><option value="sqm">Al m²</option><option value="hour">A ore</option>
           </select>
         </label>}
-        {!('area' in line) && unit !== 'fixed' && field(`quantity-${line.id}`, unit === 'sqm' ? 'Quantità in m²' : 'Ore', line.quantity ?? '', quantity => revise({ quantity }), true, '0,00')}
+        {!('area' in line) && unit === 'sqm' && <label className="presentation-check">
+          <input type="checkbox" checked={line.quantitySource === 'external'}
+            onChange={event => revise({ quantitySource: event.target.checked ? 'external' : undefined })} />
+          Usa la superficie esterna del lavoro
+        </label>}
+        {!('area' in line) && !line.quantitySource && unit !== 'fixed' && field(`quantity-${line.id}`, unit === 'sqm' ? 'Quantità in m²' : 'Ore', line.quantity ?? '', quantity => revise({ quantity }), true, '0,00')}
         {linked && <p className="surface-result">Superficie fatturata <strong className="money">{billedArea == null ? '—' : `${quantityText(billedArea)} m²`}</strong></p>}
         {'area' in line && !linked && field(`area-${line.id}`, source ? 'Superficie da sostituire in m²' : 'Superficie in m²', line.area, area => revise({ area }), true, '0,00')}
         {field(`price-${line.id}`, priceLabel, line.price, price => revise({ price }), true, '0,00')}
@@ -356,9 +419,22 @@ export function App() {
           </li>)}</ul>
         </section>}
         {notice?.error && <p className="message error" role="alert">{notice.message}</p>}
-        {storage === 'ready' && <div className="archive-tools"><BackupPanel onRestored={() => refresh(false)} /></div>}
+        {storage === 'ready' && <div className="archive-tools">
+          <button type="button" className="action secondary" onClick={() => setScreen('crm')}>Clienti e richieste</button>
+          <CatalogPanel items={catalog} onSave={updateCatalog} onDelete={removeCatalog} />
+          <BackupPanel onRestored={() => refresh(false)} />
+        </div>}
         {offlineReady && <p className="offline-note muted">Myllo è disponibile anche senza rete su questo browser.</p>}
       </>}
+      {screen === 'crm' && <section>
+        <CrmPanel state={crm} onSave={updateCrm} onBack={goHome}
+          draftsForJob={id => drafts.filter(item => item.jobId === id).map(item => ({ id: item.id, title: displayTitle(item) }))}
+          onResumeDraft={id => { const selected = drafts.find(item => item.id === id); if (selected) edit(selected) }}
+          onStartDraft={(job, client) => {
+          fromJob.current = { job, client }
+          setPicker(true)
+        }} />
+      </section>}
       {screen === 'editor' && draft && <div>
         <button className="back" onClick={leaveEditor}>← Lavori</button>
         <div className="page-head"><div><p className="eyebrow">{dirty ? 'Bozza · Modifiche da salvare' : 'Bozza · Salvata qui'}</p><h1 tabIndex={-1} ref={heading}>Preventivo</h1></div>
@@ -369,7 +445,12 @@ export function App() {
             <section className="surface details-box"><h2>Dati del lavoro</h2><div className="details-fields">
               {field('title', 'Titolo del lavoro', draft.title, title => change(value => ({ ...value, title })), false, 'Es. Tinteggiatura appartamento', 160)}
               {field('client', 'Cliente · Facoltativo', draft.client, client => change(value => ({ ...value, client })), false, 'Nome o ragione sociale')}
-            </div></section>
+            </div>
+            {draft.flat.some(line => line.quantitySource === 'external') && <div className="external-field">
+              {field('external-area', 'Superficie esterna (m²)', draft.externalArea ?? '',
+                externalArea => change(value => ({ ...value, externalArea })), true, '0,00')}
+            </div>}
+            </section>
             <section className="scope" aria-labelledby="works-heading">
               <div className="section-head"><h2 id="works-heading">Lavorazioni</h2><div className="segments" role="group" aria-label="Tipo di voce da aggiungere">
                 <button type="button" aria-pressed={draft.mode === 'flat'} onClick={() => change(value => ({ ...value, mode: 'flat' }))}>A corpo</button>
@@ -386,6 +467,10 @@ export function App() {
                 <button type="button" id={`add-${room.id}`} className="action secondary group-action" onClick={() => addMeasuredLine(room.id)}>+ Aggiungi lavorazione</button>
               </div>)}
               <button type="button" id="works" className="action secondary add-work" onClick={() => add(draft.mode)} aria-describedby={issue?.field === 'works' ? 'work-error' : undefined}>{draft.mode === 'flat' ? '+ Aggiungi voce a corpo' : '+ Aggiungi ambiente'}</button>
+              <CatalogPanel items={catalog} onSave={updateCatalog} onDelete={removeCatalog} disabled={saving}
+                triggerLabel="Aggiungi da listino" onApply={line => {
+                  change(value => ({ ...value, flat: [...value.flat, line] }), `name-${line.id}`)
+                }} />
               {issue?.field === 'works' && <p className="message error" id="work-error" role="alert">{issue.message}</p>}
             </section>
           </fieldset>
@@ -432,15 +517,16 @@ export function App() {
           <label className="presentation-check"><input type="checkbox" checked={presentation.showRowAmounts} disabled={saving}
             onChange={event => changePresentation({ showRowAmounts: event.target.checked })} />Mostra importi delle singole voci</label>
           <button type="button" className="action secondary" disabled={saving || !dirty} onClick={() => void save()}>{saving ? 'Salvataggio…' : 'Salva bozza'}</button>
+          <button type="button" className="action secondary" disabled={saving} onClick={() => void setCurrentPresentationAsPreferred()}>Usa per i prossimi preventivi</button>
           <button type="button" className="action secondary" disabled={saving} onClick={() => window.print()}>Stampa anteprima</button>
           {!leave && notice && <p className={notice.error ? 'message error' : 'message'} role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
         </aside>
         </div>
       </>}
     </main>
-    <ChoiceDialog open={picker} label="Nuovo preventivo" onClose={() => setPicker(false)}>
-      <div className="choices"><button onClick={() => edit(newDraft('flat'))}><strong>A corpo</strong><span>Un importo per il lavoro o per una voce.</span></button>
-        <button onClick={() => edit(newDraft('room'))}><strong>Per ambienti</strong><span>Superfici e prezzi al m², stanza per stanza.</span></button></div>
+    <ChoiceDialog open={picker} label="Nuovo preventivo" onClose={() => { fromJob.current = undefined; setPicker(false) }}>
+      <div className="choices"><button onClick={() => startDraft('flat')}><strong>A corpo</strong><span>Un importo per il lavoro o per una voce.</span></button>
+        <button onClick={() => startDraft('room')}><strong>Per ambienti</strong><span>Superfici e prezzi al m², stanza per stanza.</span></button></div>
     </ChoiceDialog>
     <ChoiceDialog open={leave} label="Uscire dalla bozza?" onClose={() => { if (!savingRef.current) setLeave(false) }}>
       <p>Ci sono modifiche da salvare su questo dispositivo.</p>

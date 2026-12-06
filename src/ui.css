@@ -194,3 +194,5 @@ dialog::backdrop { background: var(--scrim) }
 .archive-tools { margin-top: var(--s6) }
 .backup-form { display: grid; gap: var(--s3); padding-top: var(--s4) }
 .backup-form .action { justify-self: start }
+.external-field { margin-top: var(--s4) }
+.archive-tools { display: flex; flex-wrap: wrap; gap: var(--s2) }
