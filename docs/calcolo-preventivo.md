@@ -9,3 +9,15 @@ Prima consegna della issue [#8](https://github.com/gabrielevaudano98/myllo-v2/is
 - La stampa mostra il totale prima dell’eventuale IVA. Le regole fiscali, l’emissione del PDF con snapshot/versione e le misure guidate proseguono in [#8](https://github.com/gabrielevaudano98/myllo-v2/issues/8), [#10](https://github.com/gabrielevaudano98/myllo-v2/issues/10) e [#13](https://github.com/gabrielevaudano98/myllo-v2/issues/13).
 
 Le prove di dominio coprono €350 a corpo, €713,48 per ambienti e €513,28→€547,28 per finitura. Le fixture valorizzano geometrie già misurate e aree già assegnate alle lavorazioni. I test del rilievo dovranno produrre le stesse superfici a partire da dimensioni, aperture e regole di sostituzione.
+
+## Rilievo collegato
+
+Lunghezza, larghezza e altezza si inseriscono in metri, con due decimali. Il motore calcola le pareti come perimetro × altezza e il soffitto come lunghezza × larghezza. Sottrae le aperture rettangolari selezionate dalle pareti, poi arrotonda la superficie una sola volta a 0,01 m².
+
+La singola lavorazione usa m² manuali, pareti nette, soffitto oppure una porzione che sostituisce una voce collegata. Le finiture sottraggono area solo alla voce selezionata. Una preparazione a parete resta valorizzata sulla superficie che richiede quel trattamento. Il motore blocca l’anteprima se le porzioni superano l’area della voce o mancano quote necessarie. L’operatore indica porzioni distinte. L’app controlla il totale delle aree.
+
+I fixture calcolano ora €713,48 ed €513,28→€547,28 a partire dalle dimensioni e dall’apertura. Il rilievo guidato di esterni senza stanza e la verifica su Android restano da completare.
+
+## Anteprima stampabile
+
+Essenziale e Fascia verde usano le righe dello stesso risultato di calcolo. Chi prepara il preventivo può scegliere se stampare misure e tariffe e se mostrare gli importi delle singole voci. I totali restano visibili. Le preferenze si salvano nella singola bozza. La funzionalità usa la stampa del browser, con emissione autonoma, archiviazione immutabile e profili riusabili da completare in #10 e #14.

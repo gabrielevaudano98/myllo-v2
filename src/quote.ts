@@ -2,8 +2,19 @@ export type Mode = 'flat' | 'room'
 export type Unit = 'fixed' | 'sqm' | 'hour'
 export type Line = { id: string; label: string; price: string }
 export type WorkLine = Line & { unit?: Unit; quantity?: string }
-export type MeasuredLine = Line & { area: string }
-export type Room = { id: string; name: string; lines: MeasuredLine[] }
+export type Surface = 'walls' | 'ceiling'
+export type AreaSource = { surface: Surface } | { replaces: string }
+export type Opening = { id: string; width: string; height: string }
+export type RoomMeasures = { length: string; width: string; height: string; openings: Opening[] }
+export type MeasuredLine = Line & { area: string; source?: AreaSource }
+export type Room = { id: string; name: string; lines: MeasuredLine[]; measures?: RoomMeasures }
+export type Presentation = {
+  style: 'essential' | 'band'
+  showMeasures: boolean
+  showRowAmounts: boolean
+}
+export const defaultPresentation: Presentation = { style: 'essential', showMeasures: true, showRowAmounts: true }
+
 export type Draft = {
   id: string
   revision: number
@@ -11,6 +22,7 @@ export type Draft = {
   mode: Mode
   title: string
   client: string
+  presentation?: Presentation
   discount?: string
   flat: WorkLine[]
   rooms: Room[]
@@ -39,7 +51,7 @@ export const euro = (value: number) => {
   const cents = BigInt(value)
   return `€ ${wholeFormat.format(cents / 100n)},${String(cents % 100n).padStart(2, '0')}`
 }
-export const calculationVersion = 2 as const
+export const calculationVersion = 3 as const
 export const displayTitle = (draft: Draft) => draft.title.trim() || 'Preventivo senza titolo'
 
 export function hundredths(raw: string): number | null {
@@ -48,20 +60,81 @@ export function hundredths(raw: string): number | null {
   return Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'))
 }
 
+export const blankMeasures = (): RoomMeasures => ({ length: '', width: '', height: '', openings: [] })
+
+function positiveMeasure(raw: string): bigint | null {
+  const value = hundredths(raw)
+  return value !== null && value > 0 ? BigInt(value) : null
+}
+
+// Dimensions are centimetres. Round surface once, after subtracting the openings.
+export function roomSurfaces(measures?: RoomMeasures): Record<Surface, number | null> {
+  const length = positiveMeasure(measures?.length ?? '')
+  const width = positiveMeasure(measures?.width ?? '')
+  const height = positiveMeasure(measures?.height ?? '')
+  const area = (squareCentimetres: bigint) => {
+    const rounded = (squareCentimetres + 50n) / 100n
+    return rounded > 0n && rounded <= 99_999_999n ? Number(rounded) : null
+  }
+  if (length === null || width === null) return { walls: null, ceiling: null }
+  const ceiling = area(length * width)
+  if (height === null) return { walls: null, ceiling }
+  let netWalls = 2n * (length + width) * height
+  for (const opening of measures?.openings ?? []) {
+    const openingWidth = positiveMeasure(opening.width)
+    const openingHeight = positiveMeasure(opening.height)
+    if (openingWidth === null || openingHeight === null) return { walls: null, ceiling }
+    netWalls -= openingWidth * openingHeight
+  }
+  return { walls: area(netWalls), ceiling }
+}
+
+function measuredRows(room: Room) {
+  const surfaces = roomSurfaces(room.measures)
+  const linesById = new Map(room.lines.map(line => [line.id, line]))
+  const replacedById = new Map<string, number | null>()
+  for (const { source, area: rawArea } of room.lines) {
+    if (!source || !('replaces' in source)) continue
+    const area = hundredths(rawArea)
+    const previous = replacedById.get(source.replaces)
+    const counted = previous === undefined ? 0 : previous
+    replacedById.set(source.replaces, area && counted !== null ? counted + area : null)
+  }
+
+  return room.lines.map(line => {
+    const source = line.source
+    if (!source) {
+      const area = hundredths(line.area)
+      return { line, quantity: area && area > 0 ? area : null }
+    }
+
+    const targetId = 'replaces' in source ? source.replaces : line.id
+    const target = linesById.get(targetId)
+    if (!target?.source || !('surface' in target.source)) return { line, quantity: null }
+    const surfaceArea = surfaces[target.source.surface]
+    const deducted = replacedById.get(targetId)
+    const replaced = deducted === undefined ? 0 : deducted
+    if (surfaceArea === null || replaced === null || replaced > surfaceArea) return { line, quantity: null }
+    const quantity = 'replaces' in source ? hundredths(line.area) : surfaceArea - replaced
+    return { line, quantity }
+  })
+}
+
 export function estimate(draft: Draft) {
-  function row(line: Line, unit: Unit, rawQuantity: string, room?: Room) {
+  function row(line: Line, unit: Unit, quantity: number | null, room?: Room) {
     const rate = hundredths(line.price)
-    const quantity = unit === 'fixed' ? 100 : hundredths(rawQuantity)
-    const validQuantity = quantity !== null && (!room || quantity > 0)
-    const amount = validQuantity && rate !== null
+    const amount = quantity !== null && rate !== null
       ? Number((BigInt(rate) * BigInt(quantity) + 50n) / 100n)
       : null
-    return { line, room, unit, quantity, rawQuantity, validQuantity, rate, amount }
+    return { line, room, unit, quantity, validQuantity: quantity !== null, rate, amount }
   }
   const rows = [
-    ...draft.flat.map(line => row(line, line.unit ?? 'fixed', line.unit && line.unit !== 'fixed' ? line.quantity ?? '' : '')),
-    ...draft.rooms.flatMap(room => room.lines.map(line => row(line, 'sqm', line.area, room))),
-  ].filter(({ line, rawQuantity }) => [line.label, line.price, rawQuantity].some(value => value.trim()))
+    ...draft.flat.filter(line => [line.label, line.price, line.unit && line.unit !== 'fixed' ? line.quantity : ''].some(value => value?.trim()))
+      .map(line => row(line, line.unit ?? 'fixed', !line.unit || line.unit === 'fixed' ? 100 : hundredths(line.quantity ?? ''))),
+    ...draft.rooms.flatMap(room => measuredRows(room)
+      .filter(({ line }) => line.source || [line.label, line.price, line.area].some(value => value.trim()))
+      .map(({ line, quantity }) => row(line, 'sqm', quantity, room))),
+  ]
 
   let sum = 0n
   let ready = 0
@@ -88,9 +161,15 @@ export function previewProblem(draft: Draft) {
   for (const { line, room, validQuantity, rate } of rows) {
     if (room && !room.name.trim()) return { message: 'Dai un nome all’ambiente.', field: `room-${room.id}` }
     if (!line.label.trim()) return { message: 'Dai un nome alla lavorazione.', field: `name-${line.id}` }
-    if (!validQuantity) return room
-      ? { message: 'Inserisci una superficie maggiore di zero con al massimo due decimali.', field: `area-${line.id}` }
-      : { message: 'Inserisci una quantità con al massimo due decimali.', field: `quantity-${line.id}` }
+    if (!validQuantity && room) {
+      const source = room.lines.find(entry => entry.id === line.id)?.source
+      if (source) return {
+        message: 'Controlla le misure e le aperture dell’ambiente. Le finiture devono rientrare nella superficie collegata.',
+        field: `source-${line.id}`,
+      }
+      return { message: 'Inserisci una superficie maggiore di zero con al massimo due decimali.', field: `area-${line.id}` }
+    }
+    if (!validQuantity) return { message: 'Inserisci una quantità con al massimo due decimali.', field: `quantity-${line.id}` }
     if (rate === null) return { message: 'Inserisci un prezzo valido con al massimo due decimali.', field: `price-${line.id}` }
   }
   if (invalidDiscount) return { message: 'Inserisci uno sconto valido che non superi il subtotale.', field: 'discount' }

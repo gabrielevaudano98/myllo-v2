@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { estimate, hundredths, newDraft, newRoom, previewProblem } from './quote.ts'
+import { estimate, hundredths, newDraft, newRoom, previewProblem, roomSurfaces } from './quote.ts'
 
 test('interpreta importi con virgola, punto e zero senza arrotondare input illeggibili', () => {
   assert.equal(hundredths('12,50'), 1250)
@@ -37,7 +37,7 @@ test('mantiene il preventivo a corpo da €350 salvato prima delle nuove unità'
   const draft = { ...newDraft('flat'), title: 'Ritocchi', flat: [{ id: 'legacy', label: 'Lavoro', price: '350' }] }
   const result = estimate(draft)
   assert.equal(result.total, 35000)
-  assert.equal(result.version, 2)
+  assert.equal(result.version, 3)
   assert.equal(previewProblem(draft), null)
 })
 
@@ -116,4 +116,52 @@ test('blocca un subtotale oltre il limite intero rappresentabile', () => {
   assert.equal(result.overflow, true)
   assert.equal(result.total, null)
   assert.equal(previewProblem(draft)?.field, 'works')
+})
+
+test('le fixture concordate partono da geometria, apertura e finitura collegate', () => {
+  const draft = newDraft('room')
+  draft.title = 'Due ambienti'
+  draft.discount = '20'
+  draft.flat = [{ id: 'protections', label: 'Protezioni', price: '40' }]
+  const walls = { id: 'walls', label: 'Pareti', area: '', price: '8', source: { surface: 'walls' as const } }
+  const ceiling = { id: 'ceiling', label: 'Soffitto', area: '', price: '7', source: { surface: 'ceiling' as const } }
+  draft.rooms = [
+    { id: 'living', name: 'Soggiorno', lines: [walls, ceiling], measures: {
+      length: '4', width: '3', height: '2,7', openings: [{ id: 'door', width: '0,9', height: '2,10' }],
+    } },
+    { id: 'bedroom', name: 'Camera', lines: [{ ...walls, id: 'walls-2' }, { ...ceiling, id: 'ceiling-2' }],
+      measures: { length: '3', width: '3', height: '2,7', openings: [] } },
+  ]
+  assert.deepEqual(roomSurfaces(draft.rooms[0].measures), { walls: 3591, ceiling: 1200 })
+  assert.equal(estimate(draft).total, 71348)
+  assert.equal(previewProblem(draft), null)
+  draft.rooms.pop()
+  draft.discount = '0'
+  const finish = { id: 'finish', label: 'Finitura', price: '25', area: '6', source: { replaces: 'walls' } }
+  draft.rooms[0].lines.push(finish)
+  assert.equal(estimate(draft).total, 51328)
+  finish.area = '8'
+  assert.equal(estimate(draft).total, 54728)
+  finish.area = '35,91'
+  assert.equal(estimate(draft).rows[1].quantity, 0)
+  assert.equal(previewProblem(draft), null)
+  finish.area = '35,92'
+  assert.equal(previewProblem(draft)?.field, 'source-walls')
+})
+
+test('le misure incomplete bloccano solo le voci collegate, lasciando intatte le quantità manuali', () => {
+  const draft = newDraft('room')
+  draft.title = 'Soggiorno'
+  const room = draft.rooms[0]
+  room.name = 'Soggiorno'
+  room.measures = { length: '4', width: '3', height: '2,7', openings: [{ id: 'door', width: '', height: '2' }] }
+  room.lines = [
+    { id: 'linked', label: 'Pareti', price: '8', area: '99', source: { surface: 'walls' } },
+    { id: 'manual', label: 'Preparazione', price: '5', area: '6' },
+  ]
+  assert.deepEqual(roomSurfaces(room.measures), { walls: null, ceiling: 1200 })
+  assert.deepEqual(estimate(draft).rows.map(row => row.quantity), [null, 600])
+  room.measures.openings[0].width = '1'
+  room.measures.height = '3'
+  assert.deepEqual(estimate(draft).rows.map(row => row.quantity), [4000, 600])
 })

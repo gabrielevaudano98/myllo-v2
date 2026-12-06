@@ -161,3 +161,31 @@ dialog::backdrop { background: var(--scrim) }
 .document-breakdown { display: grid; gap: var(--s2); margin: 0 0 var(--s4) }
 .document-breakdown div { display: flex; justify-content: space-between; gap: var(--s3) }
 .document-breakdown dd { margin: 0; text-align: end }
+
+.measurements { padding: 0 var(--s4) var(--s4) }
+.measurements summary { min-height: var(--touch); cursor: pointer; color: var(--ink); font-weight: 650; padding-block: var(--s3) }
+.measurement-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr)); gap: var(--s3) }
+.measurement-totals { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); padding-block: var(--s3) }
+.measurement-totals span, .surface-result { display: grid; align-content: start; gap: var(--s1); font-size: .89rem }
+.opening { margin: 0 0 var(--s3); padding: 0; border: 0; min-inline-size: 0 }
+.opening legend { font-weight: 650 }
+.row-values select[aria-invalid=true] { background: var(--error-bg) }
+
+.preview-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, .45fr); gap: var(--s6); align-items: start }
+.preview-layout .document { width: 100%; max-width: none }
+.presentation { padding: var(--s4); display: grid; gap: var(--s2); justify-items: start }
+.presentation h2 { margin-bottom: var(--s1) }
+.presentation-check { min-height: 44px; display: flex; align-items: center; gap: var(--s2); cursor: pointer }
+.presentation-check input { width: 20px; height: 20px; accent-color: var(--ink); flex: none }
+.document-heading { padding-block: 0 var(--s2) }
+.document.band .document-heading { padding: var(--s4); margin-bottom: var(--s3); background: var(--ink); color: var(--white); border-radius: var(--r-control) }
+.document.band .document-heading .eyebrow { color: var(--accent) }
+@media (max-width: 760px) {
+  .preview-layout { grid-template-columns: minmax(0, 1fr); gap: var(--s3) }
+  .presentation { grid-row: 1 }
+}
+@media print {
+  .preview-layout { display: block }
+  .presentation { display: none !important }
+  .document.band .document-heading { print-color-adjust: exact }
+}

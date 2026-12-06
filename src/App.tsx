@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { DraftConflict, listDrafts, saveDraft } from './drafts'
-import { displayTitle, estimate, euro, newDraft, newLine, newRoom, previewProblem, quantityText, type Draft, type WorkLine, type MeasuredLine, type Mode, type Unit } from './quote'
+import { blankMeasures, defaultPresentation, displayTitle, estimate, euro, newDraft, newLine, newRoom, previewProblem, quantityText, roomSurfaces, type Draft, type Room, type RoomMeasures, type Presentation, type WorkLine, type MeasuredLine, type Mode, type Unit } from './quote'
 
 type Screen = 'home' | 'editor' | 'preview'
 type Feedback = { message: string; error: boolean }
@@ -143,7 +143,53 @@ export function App() {
     </label>
   }
 
-  function lineEditor(line: WorkLine | MeasuredLine, roomId?: string) {
+  function editMeasures(roomId: string, update: (measures: RoomMeasures) => RoomMeasures, focus?: string) {
+    change(value => ({ ...value, rooms: value.rooms.map(room => room.id === roomId
+      ? { ...room, measures: update(room.measures ?? blankMeasures()) } : room) }), focus)
+  }
+
+  function roomMeasurements(room: Room) {
+    const measures = room.measures ?? blankMeasures()
+    const { walls, ceiling } = roomSurfaces(measures)
+    return <details className="measurements">
+      <summary>Misure e aperture</summary>
+      <div className="measurement-fields">
+        {(['length', 'width', 'height'] as const).map(dimension => <div key={dimension}>
+          {field(`measure-${dimension}-${room.id}`, { length: 'Lunghezza (m)', width: 'Larghezza (m)', height: 'Altezza (m)' }[dimension],
+            measures[dimension], text => editMeasures(room.id, current => ({ ...current, [dimension]: text })), true)}
+        </div>)}
+      </div>
+      <div className="measurement-totals">
+        <span>Pareti nette <strong className="money">{walls === null ? '—' : `${quantityText(walls)} m²`}</strong></span>
+        <span>Soffitto <strong className="money">{ceiling === null ? '—' : `${quantityText(ceiling)} m²`}</strong></span>
+      </div>
+      {measures.openings.map((opening, index) => <fieldset className="opening" key={opening.id}>
+        <legend>Apertura da detrarre {index + 1}</legend>
+        <div className="row-values">
+          {(['width', 'height'] as const).map(dimension => <div key={dimension}>
+            {field(`opening-${opening.id}-${dimension}`, dimension === 'width' ? 'Larghezza apertura (m)' : 'Altezza apertura (m)',
+              opening[dimension], text => editMeasures(room.id, current => ({ ...current, openings: current.openings.map(item =>
+                item.id === opening.id ? { ...item, [dimension]: text } : item) })), true)}
+          </div>)}
+        </div>
+        <button type="button" className="remove" aria-label={`Rimuovi apertura ${index + 1}`}
+          onClick={() => editMeasures(room.id, current => ({ ...current, openings: current.openings.filter(item => item.id !== opening.id) }), `opening-add-${room.id}`)}>Rimuovi</button>
+      </fieldset>)}
+      <button type="button" id={`opening-add-${room.id}`} className="action secondary" onClick={() => {
+        const opening = { id: crypto.randomUUID(), width: '', height: '' }
+        editMeasures(room.id, current => ({ ...current, openings: [...current.openings, opening] }), `opening-${opening.id}-width`)
+      }}>+ Detrarre un’apertura</button>
+    </details>
+  }
+
+  function lineEditor(line: WorkLine | MeasuredLine, room?: Room) {
+    const roomId = room?.id
+    const source = 'area' in line ? line.source : undefined
+    const linked = source && 'surface' in source
+    const sourceValue = !source ? 'manual' : 'surface' in source ? source.surface : `replace:${source.replaces}`
+    const hasReplacements = room?.lines.some(item => item.source && 'replaces' in item.source && item.source.replaces === line.id)
+    const sourceError = issue?.field === `source-${line.id}` ? issue : null
+    const billedArea = amounts?.rows.find(row => row.line.id === line.id)?.quantity
     const unit = 'area' in line ? 'sqm' : line.unit ?? 'fixed'
     const priceLabel = { fixed: 'Importo (€)', sqm: 'Prezzo al m² (€)', hour: 'Prezzo all’ora (€)' }[unit]
     function revise(patch: Partial<WorkLine & MeasuredLine>) {
@@ -159,9 +205,25 @@ export function App() {
     return <div className="work-row" key={line.id}>
       <div className="row-head">
         {field(`name-${line.id}`, 'Lavorazione', line.label, label => revise({ label }), false, 'Es. Tinteggiatura pareti')}
-        <button type="button" className="remove" aria-label={line.label ? `Rimuovi ${line.label}` : 'Rimuovi lavorazione'} onClick={remove}>Rimuovi</button>
+        <button type="button" className="remove" disabled={hasReplacements} aria-label={line.label ? `Rimuovi ${line.label}` : 'Rimuovi lavorazione'} onClick={remove}>Rimuovi</button>
       </div>
+      {hasReplacements && <p className="muted">Prima di rimuovere questa voce, scollega le finiture che la sostituiscono.</p>}
       <div className="row-values">
+        {room && <label><span id={`source-label-${line.id}`}>Origine della superficie</span>
+          <select id={`source-${line.id}`} aria-labelledby={`source-label-${line.id}`} value={sourceValue} aria-invalid={Boolean(sourceError) || undefined}
+            aria-describedby={sourceError ? `source-error-${line.id}` : undefined} onChange={event => {
+              const value = event.target.value
+              revise({ source: value === 'manual' ? undefined : value === 'walls' || value === 'ceiling'
+                ? { surface: value } : { replaces: value.slice('replace:'.length) } })
+            }}>
+            <option value="manual" disabled={hasReplacements}>m² manuali</option>
+            <option value="walls">Dalle misure · Pareti</option>
+            <option value="ceiling">Dalle misure · Soffitto</option>
+            {!hasReplacements && room.lines.filter(item => item.id !== line.id && item.source && 'surface' in item.source).map(item =>
+              <option key={item.id} value={`replace:${item.id}`}>Sostituisce · {item.label.trim() || 'Voce senza nome'}</option>)}
+          </select>
+          {sourceError && <span className="error-text" id={`source-error-${line.id}`} role="alert">{sourceError.message}</span>}
+        </label>}
         {!('area' in line) && <label>Unità di prezzo
           <select value={unit} onChange={event => {
             const nextUnit = event.target.value as Unit
@@ -171,7 +233,8 @@ export function App() {
           </select>
         </label>}
         {!('area' in line) && unit !== 'fixed' && field(`quantity-${line.id}`, unit === 'sqm' ? 'Quantità in m²' : 'Ore', line.quantity ?? '', quantity => revise({ quantity }), true, '0,00')}
-        {'area' in line && field(`area-${line.id}`, 'Superficie in m²', line.area, area => revise({ area }), true, '0,00')}
+        {linked && <p className="surface-result">Superficie fatturata <strong className="money">{billedArea == null ? '—' : `${quantityText(billedArea)} m²`}</strong></p>}
+        {'area' in line && !linked && field(`area-${line.id}`, source ? 'Superficie da sostituire in m²' : 'Superficie in m²', line.area, area => revise({ area }), true, '0,00')}
         {field(`price-${line.id}`, priceLabel, line.price, price => revise({ price }), true, '0,00')}
       </div>
     </div>
@@ -193,6 +256,11 @@ export function App() {
       ? { ...room, lines: [...room.lines, line] } : room) }), `name-${line.id}`)
   }
 
+  function changePresentation(patch: Partial<Presentation>) {
+    change(value => ({ ...value, presentation: { ...(value.presentation ?? defaultPresentation), ...patch } }))
+  }
+
+  const presentation = draft?.presentation ?? defaultPresentation
   const latest = drafts[0]
   const latestAmounts = latest && estimate(latest)
   const amounts = draft && estimate(draft)
@@ -251,7 +319,8 @@ export function App() {
                   {field(`room-${room.id}`, 'Ambiente', room.name, name => change(value => ({ ...value, rooms: value.rooms.map(item => item.id === room.id ? { ...item, name } : item) })), false, 'Es. Soggiorno', 80)}
                   {room.lines.length === 0 && <button type="button" className="remove" onClick={() => change(value => ({ ...value, rooms: value.rooms.filter(item => item.id !== room.id) }), 'works')}>Rimuovi ambiente</button>}
                 </div>
-                {room.lines.map(line => lineEditor(line, room.id))}
+                {roomMeasurements(room)}
+                {room.lines.map(line => lineEditor(line, room))}
                 <button type="button" id={`add-${room.id}`} className="action secondary group-action" onClick={() => addMeasuredLine(room.id)}>+ Aggiungi lavorazione</button>
               </div>)}
               <button type="button" id="works" className="action secondary add-work" onClick={() => add(draft.mode)} aria-describedby={issue?.field === 'works' ? 'work-error' : undefined}>{draft.mode === 'flat' ? '+ Aggiungi voce a corpo' : '+ Aggiungi ambiente'}</button>
@@ -273,17 +342,33 @@ export function App() {
       {screen === 'preview' && draft && amounts && <>
         <button className="back" onClick={() => setScreen('editor')}>← Preventivo</button>
         <div className="page-head"><h1 tabIndex={-1} ref={heading}>Anteprima</h1><button className="action primary" onClick={() => window.print()}>Stampa o salva PDF</button></div>
-        <article className="document"><p className="eyebrow">Preventivo lavori</p><h2>{displayTitle(draft)}</h2>
+        <div className="preview-layout">
+        <article className={presentation.style === 'band' ? 'document band' : 'document'}>
+          <header className="document-heading"><p className="eyebrow">Preventivo lavori</p><h2>{displayTitle(draft)}</h2></header>
           {draft.client.trim() && <p className="muted">Per {draft.client.trim()}</p>}
           <ul className="doc-list">{amounts.rows.map(({ line, room, unit, quantity, rate, amount }) => <li key={line.id}><span>{room ? `${room.name} · ` : ''}{line.label}
-            {unit !== 'fixed' && quantity !== null && rate !== null && <small>{quantityText(quantity)} {unit === 'sqm' ? 'm²' : 'h'} × {euro(rate)}/{unit === 'sqm' ? 'm²' : 'h'}</small>}</span>
-            <strong className="money">{amount === null ? '—' : euro(amount)}</strong></li>)}</ul>
+            {presentation.showMeasures && unit !== 'fixed' && quantity !== null && rate !== null && <small>{quantityText(quantity)} {unit === 'sqm' ? 'm²' : 'h'} × {euro(rate)}/{unit === 'sqm' ? 'm²' : 'h'}</small>}</span>
+            {presentation.showRowAmounts && <strong className="money">{amount === null ? '—' : euro(amount)}</strong>}</li>)}</ul>
           {amounts.discount > 0 && amounts.subtotal !== null && <dl className="document-breakdown">
             <div><dt>Subtotale</dt><dd className="money">{euro(amounts.subtotal)}</dd></div>
             <div><dt>Sconto</dt><dd className="money">− {euro(amounts.discount)}</dd></div>
           </dl>}
           <div className="document-total"><span>Totale prima dell’eventuale IVA</span><strong className="money">{total}</strong></div>
         </article>
+        <aside className="surface presentation" aria-label="Presentazione del preventivo">
+          <h2>Presentazione</h2>
+          <div className="segments" role="group" aria-label="Stile del documento">
+            <button type="button" aria-pressed={presentation.style === 'essential'} disabled={saving} onClick={() => changePresentation({ style: 'essential' })}>Essenziale</button>
+            <button type="button" aria-pressed={presentation.style === 'band'} disabled={saving} onClick={() => changePresentation({ style: 'band' })}>Fascia verde</button>
+          </div>
+          <label className="presentation-check"><input type="checkbox" checked={presentation.showMeasures} disabled={saving}
+            onChange={event => changePresentation({ showMeasures: event.target.checked })} />Mostra misure e tariffe</label>
+          <label className="presentation-check"><input type="checkbox" checked={presentation.showRowAmounts} disabled={saving}
+            onChange={event => changePresentation({ showRowAmounts: event.target.checked })} />Mostra importi delle singole voci</label>
+          <button type="button" className="action secondary" disabled={saving || !dirty} onClick={() => void save()}>{saving ? 'Salvataggio…' : 'Salva bozza'}</button>
+          {!leave && notice && <p className={notice.error ? 'message error' : 'message'} role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
+        </aside>
+        </div>
       </>}
     </main>
     <ChoiceDialog open={picker} label="Nuovo preventivo" onClose={() => setPicker(false)}>
