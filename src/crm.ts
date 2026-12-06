@@ -10,7 +10,7 @@ export const crmChannels = {
 
 export type CrmChannel = keyof typeof crmChannels
 
-export type CrmRecall = { text: string; dueOn: string; completedAt?: number }
+export type CrmRecall = { text: string; dueOn: string; completedAt?: number; documentId?: string }
 export type CrmJob = {
   id: string
   clientId?: string
@@ -116,10 +116,11 @@ function isClient(value: unknown): value is CrmClient {
 }
 
 function isRecall(value: unknown): value is CrmRecall {
-  return record(value) && keys(value, ['text', 'dueOn'], ['completedAt'])
+  return record(value) && keys(value, ['text', 'dueOn'], ['completedAt', 'documentId'])
     && text(value.text, crmLimits.recall, true)
     && typeof value.dueOn === 'string' && (value.dueOn === '' || validRecallDay(value.dueOn))
     && (value.completedAt === undefined || timestamp(value.completedAt))
+    && (value.documentId === undefined || id(value.documentId))
 }
 
 function isJob(value: unknown): value is CrmJob {

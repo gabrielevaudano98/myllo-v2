@@ -42,3 +42,13 @@ test('apre solo recapiti del canale registrato e codifica i caratteri del contat
   assert.equal(crmContact({ ...job('a', ''), channel: 'email' }, { ...client, email: 'person@example.com?bcc=x@example.com' }), undefined)
   assert.equal(crmContact({ ...job('a', ''), channel: 'whatsapp' }, client), undefined)
 })
+
+test('conserva il riferimento della revisione quando il richiamo è concluso', () => {
+  const item = job('lavoro-1', '2026-08-02')
+  const documentId = 'c0d19f93-ba79-4019-af18-7a34ab2c91fd'
+  item.recall = { ...item.recall!, documentId }
+  const closed = completeCrmRecall(item, 10)
+  assert.equal(closed.recall?.documentId, documentId)
+  assert.equal(isCrmState({ ...initialCrm, jobs: [closed] }), true)
+  assert.equal(isCrmState({ ...initialCrm, jobs: [{ ...closed, recall: { ...closed.recall, documentId: 'ref con spazi' } }] }), false)
+})

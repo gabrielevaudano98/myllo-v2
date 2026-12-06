@@ -5,13 +5,19 @@ import {
 } from './crm'
 import './crm.css'
 
+type Revision = { id: string; reference: string }
+
 type Props = {
   state: CrmState
+  initialJobId?: string
   onSave: (next: CrmState) => Promise<void>
   onStartDraft: (job: CrmJob, client: CrmClient | undefined) => void
   onBack: () => void
   draftsForJob?: (id: string) => { id: string; title: string }[]
   onResumeDraft?: (id: string) => void
+  revisionsForJob?: (id: string) => Revision[]
+  onOpenRevision?: (id: string) => void
+  onRevisionHistory?: (id: string, jobId: string) => void
 }
 
 type View = { type: 'list' } | { type: 'job'; id: string } | { type: 'editor'; id?: string }
@@ -124,18 +130,21 @@ function JobForm({ state, job, onSave, onCancel, busy }: {
   </form>
 }
 
-function RecallForm({ value, onSave, onCancel, busy }: {
+function RecallForm({ value, revisions, onSave, onCancel, busy }: {
   value?: CrmRecall
+  revisions: Revision[]
   onSave: (recall: CrmRecall) => void
   onCancel: () => void
   busy: boolean
 }) {
   const [text, setText] = useState(value?.completedAt === undefined ? value?.text ?? '' : '')
   const [dueOn, setDueOn] = useState(value?.completedAt === undefined ? value?.dueOn ?? '' : '')
+  const [documentId, setDocumentId] = useState(value?.completedAt === undefined ? value?.documentId ?? '' : '')
+  const unavailableRevision = documentId && !revisions.some(item => item.id === documentId)
   return <form className="crm-fields" onSubmit={event => {
     event.preventDefault()
     if (dueOn && !validRecallDay(dueOn)) return
-    onSave({ text: text.trim() || 'Richiama il cliente', dueOn })
+    onSave({ text: text.trim() || 'Richiama il cliente', dueOn, ...(documentId ? { documentId } : {}) })
   }}>
     <fieldset disabled={busy} className="crm-fields">
       <div className="crm-split">
@@ -146,6 +155,14 @@ function RecallForm({ value, onSave, onCancel, busy }: {
           <input type="date" value={dueOn} min="1900-01-01" max="9999-12-31" onChange={event => setDueOn(event.target.value)} />
         </label>
       </div>
+      {(revisions.length > 0 || unavailableRevision) && <div className="crm-field">
+        <label htmlFor="crm-recall-document">Preventivo da richiamare · Facoltativo</label>
+        <select id="crm-recall-document" value={documentId} onChange={event => setDocumentId(event.target.value)}>
+          <option value="">Nessun PDF collegato</option>
+          {unavailableRevision && <option value={documentId}>PDF collegato non disponibile</option>}
+          {revisions.map(item => <option key={item.id} value={item.id}>{item.reference}</option>)}
+        </select>
+      </div>}
       <div className="crm-actions">
         <button className="action primary" type="submit">Salva richiamo</button>
         <button className="action secondary" type="button" onClick={onCancel}>Annulla</button>
@@ -154,8 +171,11 @@ function RecallForm({ value, onSave, onCancel, busy }: {
   </form>
 }
 
-export function CrmPanel({ state, onSave, onStartDraft, onBack, draftsForJob, onResumeDraft }: Props) {
-  const [view, setView] = useState<View>({ type: 'list' })
+export function CrmPanel({
+  state, initialJobId, onSave, onStartDraft, onBack, draftsForJob, onResumeDraft, revisionsForJob, onOpenRevision, onRevisionHistory,
+}: Props) {
+  const [view, setView] = useState<View>(() => initialJobId && state.jobs.some(job => job.id === initialJobId)
+    ? { type: 'job', id: initialJobId } : { type: 'list' })
   const [filter, setFilter] = useState<Filter>('today')
   const [query, setQuery] = useState('')
   const [selectedClient, setSelectedClient] = useState('')
@@ -170,6 +190,8 @@ export function CrmPanel({ state, onSave, onStartDraft, onBack, draftsForJob, on
   const currentJob = view.type !== 'list' ? state.jobs.find(job => job.id === view.id) : undefined
   const byClient = new Map(state.clients.map(client => [client.id, client]))
   const linkedDrafts = currentJob ? draftsForJob?.(currentJob.id) ?? [] : []
+  const revisions = currentJob ? revisionsForJob?.(currentJob.id) ?? [] : []
+  const recallRevision = revisions.find(item => item.id === currentJob?.recall?.documentId)
   const currentClient = byClient.get(currentJob?.clientId ?? '')
   const contact = currentJob ? crmContact(currentJob, currentClient) : undefined
   const agenda = crmAgenda(state.jobs, today)
@@ -313,20 +335,32 @@ export function CrmPanel({ state, onSave, onStartDraft, onBack, draftsForJob, on
           </button>
         </li>)}</ul>
       </section>}
+      {onRevisionHistory && revisions.length > 0 && <section>
+        <h2>Copie archiviate</h2>
+        <ul className="surface draft-list crm-list">{revisions.map(item => <li key={item.id}>
+          <button type="button" disabled={busy} aria-label={`Apri storico della copia ${item.reference}`}
+            onClick={() => onRevisionHistory(item.id, currentJob.id)}>
+            <span><strong>{item.reference}</strong><small>Apri storico della copia</small></span><span className="crm-arrow" aria-hidden="true">→</span>
+          </button>
+        </li>)}</ul>
+      </section>}
       <section className="surface crm-card crm-fields">
         <h2>Prossima azione</h2>
-        {recallForm ? <RecallForm value={currentJob.recall} busy={busy}
+        {recallForm ? <RecallForm value={currentJob.recall} revisions={revisions} busy={busy}
           onCancel={() => { setRecallForm(false); window.requestAnimationFrame(() => recallTrigger.current?.focus()) }}
           onSave={recall => void save(updateCrmJob(state, { ...currentJob, recall }), 'Richiamo salvato.', () => setRecallForm(false))} />
           : <>
             {currentJob.recall ? <div>
               <p><strong>{currentJob.recall.text}</strong></p>
               <p className="muted">{currentJob.recall.completedAt !== undefined ? 'Concluso' : currentJob.recall.dueOn ? recallDayLabel(currentJob.recall.dueOn) : 'Da programmare'}</p>
+              {currentJob.recall.documentId && <p className="muted">{recallRevision ? `Copia ${recallRevision.reference}` : 'PDF collegato non disponibile'}</p>}
             </div> : <p className="muted">Nessun richiamo.</p>}
             <div className="crm-actions">
               <button ref={recallTrigger} type="button" className="action secondary" disabled={busy} onClick={() => { setNotice(undefined); setRecallForm(true) }}>
                 {currentJob.recall && currentJob.recall.completedAt === undefined ? 'Modifica richiamo' : 'Aggiungi richiamo'}
               </button>
+              {recallRevision && onOpenRevision && <button type="button" className="action secondary" disabled={busy}
+                onClick={() => onOpenRevision(recallRevision.id)}>Scarica PDF del richiamo</button>}
               {currentJob.recall && currentJob.recall.completedAt === undefined && <button type="button" className="action secondary" disabled={busy}
                 onClick={() => void save(updateCrmJob(state, completeCrmRecall(currentJob)), 'Richiamo concluso.')}>Segna come concluso</button>}
             </div>

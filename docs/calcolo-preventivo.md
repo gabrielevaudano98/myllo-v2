@@ -35,3 +35,11 @@ Una voce di listino può avere un prezzo facoltativo, anche zero, con unità a c
 Per un lavoro esterno, indica una sola superficie e collega le voci a m² che la usano. Il ricalcolo aggiorna solo quelle voci. Una riga con quantità manuale conserva la sua misura.
 
 Nell’anteprima «Usa per i prossimi preventivi» salva lo stile e la visibilità come impostazione del dispositivo. Le bozze nuove ne ricevono una copia e possono usare opzioni diverse.
+
+## Storico locale e invio dichiarato
+
+Ogni evento commerciale richiama l’ID di un PDF archiviato. Scaricare o archiviare un PDF lascia invariata l’offerta corrente. La dichiarazione d’invio di una copia diversa richiede conferma esplicita e conserva le copie precedenti con i loro eventi. Una risposta tardiva resta sulla revisione a cui si riferisce. Una rettifica registra il motivo e il riferimento all’evento corretto.
+
+Un richiamo del CRM può riferirsi a un PDF preciso. La risposta conclusiva o la sostituzione dell’offerta corrente chiude un richiamo associato alla copia interessata, nella stessa transazione. Telefonate e altri richiami senza una copia associata restano gestibili dalla scheda lavoro.
+
+Il backup versione 3 conserva anche gli eventi. L’importazione verifica i riferimenti alle copie e può estendere lo storico locale con eventi successivi. In caso di storie divergenti mantiene quella locale, segnala il conflitto e lascia la copia importata nel file di partenza.

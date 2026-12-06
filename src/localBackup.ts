@@ -20,7 +20,7 @@ export async function exportLocalBackup(password: string): Promise<Blob> {
     const { pdf, ...metadata } = document
     portable.push({ ...metadata, pdfBase64: base64(new Uint8Array(await pdf.arrayBuffer())) })
   }
-  const payload = JSON.stringify({ format: 'myllo-local-backup', version: 2, catalog, settings, exportedAt: Date.now(), drafts, documents: portable })
+  const payload = JSON.stringify({ format: 'myllo-local-backup', version: 3, catalog, settings, exportedAt: Date.now(), drafts, documents: portable })
   await parseLocalBackup(payload)
   return encodeBackup(payload, password)
 }

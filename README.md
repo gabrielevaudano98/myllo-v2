@@ -34,6 +34,6 @@ Per Android esegui `npm run build` e `npx cap sync android`. Il progetto usa Cap
 
 **Listino personale** gestisce voci e suggerimenti senza prezzo. Dai preventivi **Aggiungi da listino** copia i dati in una nuova voce. La modifica della tariffa nel listino vale per gli inserimenti successivi.
 
-**Clienti e richieste** registra gli interventi e i canali di origine, mostra i richiami arretrati, di oggi e futuri e apre le bozze collegate alla richiesta. L’apertura del telefono o dell’email rimanda alla rispettiva app. Gli esiti commerciali per revisione e le integrazioni di messaggistica sono nel backlog.
+**Clienti e richieste** registra gli interventi e i canali di origine, mostra i richiami arretrati, di oggi e futuri e apre le bozze collegate alla richiesta. L’apertura del telefono o dell’email rimanda alla rispettiva app. Gli invii e gli esiti si registrano nello storico della copia esatta. Le integrazioni di messaggistica sono nel backlog.
 
-Il backup versione 2 include anche listino, impostazione di presentazione e dati locali di clienti e richieste. Può importare copie create in versione 1.
+Il backup include anche listino, impostazione di presentazione, clienti, richieste e storico commerciale. La versione 3 può importare copie create con le versioni 1 e 2.

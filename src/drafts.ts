@@ -1,10 +1,11 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+import { appendCommercialEvent, currentSentDocument, initialCommercial, type CommercialEvent, type CommercialState } from './commercial'
 import type { ArchivedDocument } from './documents'
 import type { CatalogItem } from './catalog'
-import { crmLimits, initialCrm, isCrmState, type CrmState } from './crm'
+import { completeCrmRecall, crmLimits, initialCrm, isCrmState, type CrmState } from './crm'
 import type { Draft, Presentation } from './quote'
 
-type WorkspaceSettings = { crm?: CrmState; preferredPresentation?: Presentation }
+type WorkspaceSettings = { crm?: CrmState; preferredPresentation?: Presentation; commercial?: CommercialState }
 
 interface LocalDatabase extends DBSchema {
   drafts: { key: string; value: Draft }
@@ -127,6 +128,41 @@ export async function savePreferredPresentation(preferredPresentation: Presentat
   await Promise.all([tx.store.put({ ...existing, preferredPresentation }, 'workspace'), tx.done])
 }
 
+export async function recordCommercial(event: CommercialEvent, revision: number, replaceCurrent: boolean) {
+  const tx = (await database()).transaction(['settings', 'documents', 'drafts'], 'readwrite')
+  try {
+    const settings = tx.objectStore('settings')
+    const [existing, document, draft] = await Promise.all([
+      settings.get('workspace'), tx.objectStore('documents').get(event.documentId), tx.objectStore('drafts').get(event.draftId),
+    ])
+    if (!document || !draft || document.draftId !== event.draftId) throw new Error('La copia PDF selezionata non è disponibile.')
+    const before = existing?.commercial ?? initialCommercial
+    if (before.revision !== revision) throw new DraftConflict()
+    const next = appendCommercialEvent(before, event, { replaceCurrent })
+    if (next === before) {
+      await tx.done
+      return { commercial: before, crm: existing?.crm ?? initialCrm }
+    }
+
+    const commercial = { ...next, revision: before.revision + 1 }
+    const currentCopy = currentSentDocument(before, event.draftId)
+    const closeDocumentId = event.type === 'accepted' || event.type === 'rejected'
+      ? event.documentId
+      : event.type === 'sent' && currentCopy !== event.documentId ? currentCopy : undefined
+    const crm = existing?.crm ?? initialCrm
+    const jobs = closeDocumentId ? crm.jobs.map(job => job.id === draft.jobId && job.recall?.documentId === closeDocumentId
+      ? completeCrmRecall(job, event.recordedAt) : job) : crm.jobs
+    const revisedCrm = jobs.some((job, index) => job !== crm.jobs[index])
+      ? { ...crm, jobs, revision: crm.revision + 1 } : crm
+    await Promise.all([settings.put({ ...existing, commercial, crm: revisedCrm }, 'workspace'), tx.done])
+    return { commercial, crm: revisedCrm }
+  } catch (error) {
+    try { tx.abort() } catch { /* The transaction may have already aborted. */ }
+    await tx.done.catch(() => {})
+    throw error
+  }
+}
+
 export async function readLocalArchive() {
   const tx = (await database()).transaction(['drafts', 'documents', 'catalog', 'settings'])
   const [drafts, documents, catalog, settings] = await Promise.all([
@@ -174,9 +210,23 @@ export async function mergeLocalArchive(archive: {
         const local = localById.get(key(item))
         return local && JSON.stringify(local) !== JSON.stringify(item)
       }).length
+    const existingCommercial = workspace?.commercial ?? initialCommercial
+    const importedCommercial = settings.commercial
+    const archivedFiles = new Map(documents.map(item => [item.id, item]))
+    const sameHistory = (a: CommercialEvent, b: CommercialEvent) => JSON.stringify(a) === JSON.stringify(b)
+    const commonHistory = importedCommercial && existingCommercial.events
+      .slice(0, importedCommercial.events.length).every((item, index) => sameHistory(item, importedCommercial.events[index]))
+    const canExtendHistory = !!importedCommercial && commonHistory && importedCommercial.events.length > existingCommercial.events.length
+      && importedCommercial.events.every(event => {
+        const local = documentById.get(event.documentId)
+        const incoming = archivedFiles.get(event.documentId)
+        return incoming && (!local || local.sha256 === incoming.sha256 && local.draftId === incoming.draftId)
+      })
+    const historyConflict = importedCommercial && importedCommercial.events.length > 0 && !canExtendHistory
+      && (!commonHistory || importedCommercial.events.length > existingCommercial.events.length)
     const otherConflicts = divergent(importCrm?.clients ?? [], clientsById, item => item.id)
       + divergent(importCrm?.jobs ?? [], jobsById, item => item.id)
-      + divergent(catalog, catalogById, item => item.id)
+      + divergent(catalog, catalogById, item => item.id) + (historyConflict ? 1 : 0)
     const conflicts = drafts.filter(item => {
       const local = draftById.get(item.id)
       return local && JSON.stringify(local) !== JSON.stringify(item)
@@ -188,9 +238,10 @@ export async function mergeLocalArchive(archive: {
       ...incomingDrafts.map(item => draftStore.add(item)),
       ...incomingDocuments.map(item => documentStore.add(item)),
       ...newCatalog.map(item => catalogStore.add(item)),
-      ...(addToCrm || restoreProfile ? [settingsStore.put({
+      ...(addToCrm || restoreProfile || canExtendHistory ? [settingsStore.put({
         ...workspace,
         ...(restoreProfile ? { preferredPresentation: restoreProfile } : {}),
+        ...(canExtendHistory ? { commercial: { revision: existingCommercial.revision + 1, events: importedCommercial.events } } : {}),
         ...(addToCrm ? { crm: {
           revision: localCrm.revision + 1,
           clients: [...localCrm.clients, ...newClients],

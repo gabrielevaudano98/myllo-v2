@@ -196,3 +196,15 @@ dialog::backdrop { background: var(--scrim) }
 .backup-form .action { justify-self: start }
 .external-field { margin-top: var(--s4) }
 .archive-tools { display: flex; flex-wrap: wrap; gap: var(--s2) }
+
+.commercial-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: var(--s4) }
+.commercial-layout fieldset { display: grid; border: 0; margin: 0; padding: 0; min-inline-size: 0; gap: var(--s3) }
+.commercial-files, .commercial-form { justify-items: stretch; min-width: 0 }
+.commercial-layout select { width: 100%; min-width: 0; min-height: var(--touch); border: 0; border-radius: var(--r-control); padding: var(--s2); background: var(--fill) }
+.commercial-events { margin: 0; padding-left: var(--s6); display: grid; gap: var(--s2) }
+.commercial-events li small { display: block }
+.commercial-events li { overflow-wrap: anywhere }
+.revision-ref { overflow-wrap: anywhere; font-family: var(--font-data); font-size: .85rem }
+@media (max-width: 760px) {
+  .commercial-layout { grid-template-columns: minmax(0, 1fr) }
+}

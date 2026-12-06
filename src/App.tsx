@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { CommercialPanel } from './CommercialPanel'
+import { initialCommercial, type CommercialEvent } from './commercial'
 import { CatalogPanel } from './CatalogPanel'
 import { CrmPanel } from './CrmPanel'
 import type { CatalogItem } from './catalog'
 import { initialCrm, type CrmClient, type CrmJob, type CrmState } from './crm'
 import { BackupPanel } from './BackupPanel'
 import { downloadLocalFile } from './localFiles'
-import { ArchiveUpgradeBlocked, DraftConflict, archiveCatalogItem, listCatalog, listDocuments, listDrafts, loadWorkspaceSettings, saveCatalogItem, saveCrm, saveDraft, savePreferredPresentation } from './drafts'
+import { ArchiveUpgradeBlocked, DraftConflict, archiveCatalogItem, listCatalog, listDocuments, listDrafts, loadWorkspaceSettings, recordCommercial, saveCatalogItem, saveCrm, saveDraft, savePreferredPresentation } from './drafts'
 import { pdfDigest, prepareDocument, visibleQuote, type ArchivedDocument } from './documents'
 import { blankMeasures, defaultPresentation, displayTitle, estimate, euro, newDraft, newLine, newRoom, previewProblem, quantityText, roomSurfaces, type Draft, type Room, type RoomMeasures, type Presentation, type WorkLine, type MeasuredLine, type Mode, type Unit } from './quote'
 
-type Screen = 'home' | 'editor' | 'preview' | 'crm'
+type Screen = 'home' | 'editor' | 'preview' | 'crm' | 'history'
 type Feedback = { message: string; error: boolean }
 
 function ChoiceDialog({ label, open, onClose, children }: { label: string; open: boolean; onClose: () => void; children: ReactNode }) {
@@ -30,6 +32,9 @@ export function App() {
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [catalog, setCatalog] = useState<CatalogItem[]>([])
   const [crm, setCrm] = useState(initialCrm)
+  const [commercial, setCommercial] = useState(initialCommercial)
+  const [historyId, setHistoryId] = useState<string>()
+  const [historyJobId, setHistoryJobId] = useState<string>()
   const [preferredPresentation, setPreferredPresentation] = useState<Presentation>()
   const fromJob = useRef<{ job: CrmJob; client?: CrmClient } | undefined>(undefined)
   const [archive, setArchive] = useState<ArchivedDocument[]>([])
@@ -54,6 +59,7 @@ export function App() {
     Promise.all([listDrafts(), listDocuments(), listCatalog(), loadWorkspaceSettings()]).then(([draftList, documents, items, settings]) => {
       setCatalog(items)
       setCrm(settings.crm ?? initialCrm)
+      setCommercial(settings.commercial ?? initialCommercial)
       setPreferredPresentation(settings.preferredPresentation)
       setDrafts(draftList)
       setArchive(documents)
@@ -138,6 +144,29 @@ export function App() {
       if (error instanceof DraftConflict) {
         setCrm((await loadWorkspaceSettings()).crm ?? initialCrm)
         throw new Error('Dati aggiornati in un’altra scheda. Controlla le modifiche e riprova.')
+      }
+      throw error
+    }
+  }
+
+  function openHistory(id?: string, jobId?: string) {
+    setHistoryId(id)
+    setHistoryJobId(jobId)
+    setNotice(null)
+    setScreen('history')
+  }
+
+  async function recordHistory(event: CommercialEvent, replaceCurrent: boolean) {
+    try {
+      const result = await recordCommercial(event, commercial.revision, replaceCurrent)
+      setCommercial(result.commercial)
+      setCrm(result.crm)
+    } catch (error) {
+      if (error instanceof DraftConflict) {
+        const workspace = await loadWorkspaceSettings()
+        setCommercial(workspace.commercial ?? initialCommercial)
+        setCrm(workspace.crm ?? initialCrm)
+        throw new Error('Lo storico è cambiato in un’altra scheda. Controlla la revisione e riprova.')
       }
       throw error
     }
@@ -420,16 +449,28 @@ export function App() {
         </section>}
         {notice?.error && <p className="message error" role="alert">{notice.message}</p>}
         {storage === 'ready' && <div className="archive-tools">
-          <button type="button" className="action secondary" onClick={() => setScreen('crm')}>Clienti e richieste</button>
+          <button type="button" className="action secondary" onClick={() => { setHistoryJobId(undefined); setScreen('crm') }}>Clienti e richieste</button>
           <CatalogPanel items={catalog} onSave={updateCatalog} onDelete={removeCatalog} />
+          <button type="button" className="action secondary" onClick={() => openHistory()}>Storico commerciale</button>
           <BackupPanel onRestored={() => refresh(false)} />
         </div>}
         {offlineReady && <p className="offline-note muted">Myllo è disponibile anche senza rete su questo browser.</p>}
       </>}
+      {screen === 'history' && <>
+        <CommercialPanel documents={archive} state={commercial} initialId={historyId} backLabel={historyJobId ? 'Richiesta' : 'Lavori'} onBack={() => {
+          if (historyJobId) { setScreen('crm'); setNotice(null) } else goHome()
+        }} onDownload={downloadPdf} onRecord={recordHistory} />
+        {notice?.error && <p className="message error" role="alert">{notice.message}</p>}
+      </>}
       {screen === 'crm' && <section>
-        <CrmPanel state={crm} onSave={updateCrm} onBack={goHome}
+        <CrmPanel state={crm} onSave={updateCrm} onBack={goHome} initialJobId={historyJobId} onRevisionHistory={openHistory}
           draftsForJob={id => drafts.filter(item => item.jobId === id).map(item => ({ id: item.id, title: displayTitle(item) }))}
           onResumeDraft={id => { const selected = drafts.find(item => item.id === id); if (selected) edit(selected) }}
+          revisionsForJob={id => {
+            const ids = new Set(drafts.filter(item => item.jobId === id).map(item => item.id))
+            return archive.filter(item => ids.has(item.draftId)).map(item => ({ id: item.id, reference: item.snapshot.reference }))
+          }}
+          onOpenRevision={id => { const selected = archive.find(item => item.id === id); if (selected) void downloadPdf(selected) }}
           onStartDraft={(job, client) => {
           fromJob.current = { job, client }
           setPicker(true)
@@ -519,6 +560,7 @@ export function App() {
           <button type="button" className="action secondary" disabled={saving || !dirty} onClick={() => void save()}>{saving ? 'Salvataggio…' : 'Salva bozza'}</button>
           <button type="button" className="action secondary" disabled={saving} onClick={() => void setCurrentPresentationAsPreferred()}>Usa per i prossimi preventivi</button>
           <button type="button" className="action secondary" disabled={saving} onClick={() => window.print()}>Stampa anteprima</button>
+          {archived && <button type="button" className="action secondary" disabled={saving} onClick={() => openHistory(archived.id)}>Apri lo storico della copia</button>}
           {!leave && notice && <p className={notice.error ? 'message error' : 'message'} role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
         </aside>
         </div>

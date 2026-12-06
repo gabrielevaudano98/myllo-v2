@@ -1,10 +1,11 @@
+import { isCommercialState, type CommercialState } from './commercial.ts'
 import { isCatalogItem, type CatalogItem } from './catalog.ts'
 import { isCrmState, type CrmState } from './crm.ts'
 import type { ArchivedDocument } from './documents'
 import type { Draft, MeasuredLine, Presentation, Room, RoomMeasures, WorkLine } from './quote'
 
 const FORMAT = 'myllo-local-backup'
-const CURRENT_VERSION = 2
+const CURRENT_VERSION = 3
 const MAX_JSON_BYTES = 10 * 1024 * 1024
 const MAX_DRAFTS = 1000
 const MAX_DOCUMENTS = 500
@@ -13,7 +14,7 @@ const MAX_PDF_BYTES = 8 * 1024 * 1024
 const MAX_TEXT = 100_000
 
 type PortableDocument = Omit<ArchivedDocument, 'pdf'> & { pdfBase64: string }
-type BackupSettings = { crm?: CrmState; preferredPresentation?: Presentation }
+type BackupSettings = { crm?: CrmState; preferredPresentation?: Presentation; commercial?: CommercialState }
 export type LocalBackup = { drafts: Draft[]; documents: ArchivedDocument[]; catalog?: CatalogItem[]; settings?: BackupSettings }
 
 export class BackupPayloadError extends Error {
@@ -176,8 +177,9 @@ async function sha256(bytes: Uint8Array) {
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-function validBackupSettings(value: unknown): value is BackupSettings {
-  return object(value) && keys(value, [], ['crm', 'preferredPresentation'])
+function validBackupSettings(value: unknown, version: number): value is BackupSettings {
+  return object(value) && keys(value, [], version >= 3 ? ['crm', 'preferredPresentation', 'commercial'] : ['crm', 'preferredPresentation'])
+    && (value.commercial === undefined || isCommercialState(value.commercial))
     && (value.crm === undefined || isCrmState(value.crm))
     && (value.preferredPresentation === undefined || validPresentation(value.preferredPresentation))
 }
@@ -187,16 +189,16 @@ export async function parseLocalBackup(value: string): Promise<LocalBackup> {
   let parsed: unknown
   try { parsed = JSON.parse(value) } catch { throw new BackupPayloadError() }
   if (!object(parsed)
-    || !keys(parsed, ['format', 'version', 'drafts', 'documents'], parsed.version === CURRENT_VERSION
+    || !keys(parsed, ['format', 'version', 'drafts', 'documents'], (parsed.version === CURRENT_VERSION || parsed.version === 2)
       ? ['exportedAt', 'catalog', 'settings'] : ['exportedAt'])
-    || parsed.format !== FORMAT || (parsed.version !== 1 && parsed.version !== CURRENT_VERSION)
+    || parsed.format !== FORMAT || (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== CURRENT_VERSION)
     || (parsed.exportedAt !== undefined && (!integer(parsed.exportedAt) || parsed.exportedAt > Date.now() + 365 * 24 * 60 * 60 * 1000))
     || !Array.isArray(parsed.drafts) || parsed.drafts.length > MAX_DRAFTS
     || !Array.isArray(parsed.documents) || parsed.documents.length > MAX_DOCUMENTS
     || !parsed.drafts.every(validDraft) || !parsed.documents.every(validDocument)
     || (parsed.catalog !== undefined && (!Array.isArray(parsed.catalog) || parsed.catalog.length > 1000
       || !parsed.catalog.every(isCatalogItem) || new Set(parsed.catalog.map(item => item.id)).size !== parsed.catalog.length))
-    || (parsed.settings !== undefined && !validBackupSettings(parsed.settings))) throw new BackupPayloadError()
+    || (parsed.settings !== undefined && !validBackupSettings(parsed.settings, parsed.version))) throw new BackupPayloadError()
 
   const draftIds = new Set((parsed.drafts as Draft[]).map(draft => draft.id))
   const documentIds = new Set<string>()
@@ -212,6 +214,13 @@ export async function parseLocalBackup(value: string): Promise<LocalBackup> {
     documents.push({ ...metadata, pdf: new Blob([bytes], { type: 'application/pdf' }) })
   }
   if (draftIds.size !== parsed.drafts.length) throw new BackupPayloadError()
+  const settings = parsed.settings as BackupSettings | undefined
+  if (settings?.commercial) {
+    const documentsById = new Map(documents.map(item => [item.id, item]))
+    if (!settings.commercial.events.every(event => documentsById.get(event.documentId)?.draftId === event.draftId)) {
+      throw new BackupPayloadError()
+    }
+  }
   return { drafts: parsed.drafts as Draft[], documents,
-    catalog: parsed.catalog as CatalogItem[] | undefined, settings: parsed.settings as BackupSettings | undefined }
+    catalog: parsed.catalog as CatalogItem[] | undefined, settings }
 }
