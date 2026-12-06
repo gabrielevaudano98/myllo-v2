@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { DraftConflict, listDrafts, saveDraft } from './drafts'
-import { displayTitle, estimate, euro, newDraft, newLine, newRoom, previewProblem, type Draft, type Line, type MeasuredLine, type Mode } from './quote'
+import { displayTitle, estimate, euro, newDraft, newLine, newRoom, previewProblem, quantityText, type Draft, type WorkLine, type MeasuredLine, type Mode, type Unit } from './quote'
 
 type Screen = 'home' | 'editor' | 'preview'
 type Feedback = { message: string; error: boolean }
@@ -143,8 +143,10 @@ export function App() {
     </label>
   }
 
-  function lineEditor(line: Line | MeasuredLine, roomId?: string) {
-    function revise(patch: Partial<MeasuredLine>) {
+  function lineEditor(line: WorkLine | MeasuredLine, roomId?: string) {
+    const unit = 'area' in line ? 'sqm' : line.unit ?? 'fixed'
+    const priceLabel = { fixed: 'Importo (€)', sqm: 'Prezzo al m² (€)', hour: 'Prezzo all’ora (€)' }[unit]
+    function revise(patch: Partial<WorkLine & MeasuredLine>) {
       if (!roomId) change(value => ({ ...value, flat: value.flat.map(item => item.id === line.id ? { ...item, ...patch } : item) }))
       else change(value => ({ ...value, rooms: value.rooms.map(room => room.id === roomId
         ? { ...room, lines: room.lines.map(item => item.id === line.id ? { ...item, ...patch } : item) } : room) }))
@@ -160,8 +162,17 @@ export function App() {
         <button type="button" className="remove" aria-label={line.label ? `Rimuovi ${line.label}` : 'Rimuovi lavorazione'} onClick={remove}>Rimuovi</button>
       </div>
       <div className="row-values">
+        {!('area' in line) && <label>Unità di prezzo
+          <select value={unit} onChange={event => {
+            const nextUnit = event.target.value as Unit
+            if (nextUnit !== unit) revise({ unit: nextUnit, quantity: '' })
+          }}>
+            <option value="fixed">A corpo</option><option value="sqm">Al m²</option><option value="hour">A ore</option>
+          </select>
+        </label>}
+        {!('area' in line) && unit !== 'fixed' && field(`quantity-${line.id}`, unit === 'sqm' ? 'Quantità in m²' : 'Ore', line.quantity ?? '', quantity => revise({ quantity }), true, '0,00')}
         {'area' in line && field(`area-${line.id}`, 'Superficie in m²', line.area, area => revise({ area }), true, '0,00')}
-        {field(`price-${line.id}`, roomId ? 'Prezzo al m² (€)' : 'Importo (€)', line.price, price => revise({ price }), true, '0,00')}
+        {field(`price-${line.id}`, priceLabel, line.price, price => revise({ price }), true, '0,00')}
       </div>
     </div>
   }
@@ -183,8 +194,9 @@ export function App() {
   }
 
   const latest = drafts[0]
+  const latestAmounts = latest && estimate(latest)
   const amounts = draft && estimate(draft)
-  const total = amounts?.ready && !amounts.overflow ? euro(amounts.total) : '—'
+  const total = amounts?.ready && amounts.total !== null ? euro(amounts.total) : '—'
   const totalLabel = amounts?.ready && amounts.ready < amounts.rows.length ? 'Totale parziale' : 'Totale'
 
   return <>
@@ -206,7 +218,7 @@ export function App() {
         {storage === 'ready' && latest && <>
           <section className="feature"><div className="feature-body"><p className="eyebrow">Ultima bozza</p><h2>{displayTitle(latest)}</h2>
             <p>{latest.client.trim() || 'Cliente da indicare'}</p><div className="feature-foot">
-              <strong className="money">{estimate(latest).ready && !estimate(latest).overflow ? euro(estimate(latest).total) : 'Importo da definire'}</strong>
+              <strong className="money">{latestAmounts?.ready && latestAmounts.total !== null ? euro(latestAmounts.total) : 'Importo da definire'}</strong>
               <button className="action inverse" onClick={() => edit(latest)}>Riprendi bozza</button>
             </div></div><div className="feature-art" aria-hidden="true" /></section>
           {drafts.length > 1 && <section className="list-section"><h2>Altre bozze</h2><ul className="surface draft-list">
@@ -233,7 +245,7 @@ export function App() {
                 <button type="button" aria-pressed={draft.mode === 'flat'} onClick={() => change(value => ({ ...value, mode: 'flat' }))}>A corpo</button>
                 <button type="button" aria-pressed={draft.mode === 'room'} onClick={() => change(value => ({ ...value, mode: 'room' }))}>Per ambienti</button>
               </div></div>
-              {draft.flat.length > 0 && <div className="surface work-group"><h3>Voci a corpo</h3>{draft.flat.map(line => lineEditor(line))}</div>}
+              {draft.flat.length > 0 && <div className="surface work-group"><h3>Voci del lavoro</h3>{draft.flat.map(line => lineEditor(line))}</div>}
               {draft.rooms.map(room => <div key={room.id} className="surface work-group">
                 <div className="room-head">
                   {field(`room-${room.id}`, 'Ambiente', room.name, name => change(value => ({ ...value, rooms: value.rooms.map(item => item.id === room.id ? { ...item, name } : item) })), false, 'Es. Soggiorno', 80)}
@@ -249,6 +261,8 @@ export function App() {
           <aside className="summary surface"><div className="summary-heading"><div><h2 id="quote-total-heading" tabIndex={-1}>{totalLabel}</h2>
             <p className="muted">{amounts?.ready || 0} di {amounts?.rows.length || 0} voci con importo</p></div>
             <strong className="money">{total}</strong></div>
+            {field('discount', 'Sconto (€) · Facoltativo', draft.discount ?? '', discount => change(value => ({ ...value, discount })), true, '0,00')}
+            {amounts?.discount ? <p className="muted">Subtotale {euro(amounts.subtotal ?? 0)}</p> : null}
             <div className="summary-actions"><button type="button" className="action secondary" disabled={saving} onClick={preview}>Anteprima</button>
               <button className="action primary" disabled={saving} type="submit">{saving ? 'Salvataggio…' : 'Salva bozza'}</button></div>
             {!leave && notice && <p className={notice.error ? 'message error' : 'message'} role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
@@ -261,10 +275,14 @@ export function App() {
         <div className="page-head"><h1 tabIndex={-1} ref={heading}>Anteprima</h1><button className="action primary" onClick={() => window.print()}>Stampa o salva PDF</button></div>
         <article className="document"><p className="eyebrow">Preventivo lavori</p><h2>{displayTitle(draft)}</h2>
           {draft.client.trim() && <p className="muted">Per {draft.client.trim()}</p>}
-          <ul className="doc-list">{amounts.rows.map(({ line, room, area, amount }) => <li key={line.id}><span>{room ? `${room.name} · ` : ''}{line.label}
-            {area && <small>{area} m² · {euro(Number(line.price.replace(',', '.')) * 100)}/m²</small>}</span>
+          <ul className="doc-list">{amounts.rows.map(({ line, room, unit, quantity, rate, amount }) => <li key={line.id}><span>{room ? `${room.name} · ` : ''}{line.label}
+            {unit !== 'fixed' && quantity !== null && rate !== null && <small>{quantityText(quantity)} {unit === 'sqm' ? 'm²' : 'h'} × {euro(rate)}/{unit === 'sqm' ? 'm²' : 'h'}</small>}</span>
             <strong className="money">{amount === null ? '—' : euro(amount)}</strong></li>)}</ul>
-          <div className="document-total"><span>Totale delle lavorazioni</span><strong className="money">{total}</strong></div>
+          {amounts.discount > 0 && amounts.subtotal !== null && <dl className="document-breakdown">
+            <div><dt>Subtotale</dt><dd className="money">{euro(amounts.subtotal)}</dd></div>
+            <div><dt>Sconto</dt><dd className="money">− {euro(amounts.discount)}</dd></div>
+          </dl>}
+          <div className="document-total"><span>Totale prima dell’eventuale IVA</span><strong className="money">{total}</strong></div>
         </article>
       </>}
     </main>

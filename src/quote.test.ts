@@ -32,3 +32,88 @@ test('ammette la bozza incompleta e segnala il campo che blocca l’anteprima', 
   assert.equal(estimate(draft).ready, 0)
   assert.equal(previewProblem(draft)?.field, `area-${line.id}`)
 })
+
+test('mantiene il preventivo a corpo da €350 salvato prima delle nuove unità', () => {
+  const draft = { ...newDraft('flat'), title: 'Ritocchi', flat: [{ id: 'legacy', label: 'Lavoro', price: '350' }] }
+  const result = estimate(draft)
+  assert.equal(result.total, 35000)
+  assert.equal(result.version, 2)
+  assert.equal(previewProblem(draft), null)
+})
+
+test('somma voci esterne o generiche senza ambiente, incluso uno zero esplicito', () => {
+  const draft = newDraft('flat')
+  draft.title = 'Facciata'
+  draft.flat = [
+    { id: 'sqm', label: 'Facciata', unit: 'sqm', quantity: '12,5', price: '8' },
+    { id: 'hour', label: 'Preparazione', unit: 'hour', quantity: '1,5', price: '32' },
+    { id: 'zero', label: 'Controllo', unit: 'hour', quantity: '0', price: '32' },
+    { id: 'free', label: 'Sopralluogo', unit: 'fixed', price: '0' },
+  ]
+  assert.deepEqual(estimate(draft).rows.map(row => row.amount), [10000, 4800, 0, 0])
+  assert.equal(estimate(draft).total, 14800)
+  assert.equal(previewProblem(draft), null)
+  draft.flat[2].quantity = ''
+  assert.equal(estimate(draft).rows[2].amount, null)
+  assert.equal(previewProblem(draft)?.field, 'quantity-zero')
+  draft.flat[2].quantity = '0'
+  draft.flat[3].price = ''
+  assert.equal(estimate(draft).rows[3].amount, null)
+  assert.equal(previewProblem(draft)?.field, 'price-free')
+})
+
+test('ricostruisce i totali concordati usando le superfici già misurate', () => {
+  const draft = newDraft('room')
+  draft.title = 'Due ambienti'
+  draft.discount = '20'
+  draft.flat = [{ id: 'protect', label: 'Protezioni', price: '40' }]
+  draft.rooms = [
+    { id: 'a', name: 'Soggiorno', lines: [
+      { id: 'aw', label: 'Pareti', area: '35,91', price: '8' },
+      { id: 'ac', label: 'Soffitto', area: '12', price: '7' },
+    ] },
+    { id: 'b', name: 'Camera', lines: [
+      { id: 'bw', label: 'Pareti', area: '32,40', price: '8' },
+      { id: 'bc', label: 'Soffitto', area: '9', price: '7' },
+    ] },
+  ]
+  assert.equal(estimate(draft).subtotal, 73348)
+  assert.equal(estimate(draft).total, 71348)
+  assert.equal(previewProblem(draft), null)
+  draft.rooms.pop()
+  draft.discount = '0'
+  const [walls] = draft.rooms[0].lines
+  const finish = { id: 'af', label: 'Finitura', area: '6', price: '25' }
+  walls.area = '29,91'
+  draft.rooms[0].lines.push(finish)
+  assert.equal(estimate(draft).total, 51328)
+  finish.area = '8'
+  walls.area = '27,91'
+  assert.equal(estimate(draft).total, 54728)
+})
+
+test('consente lo sconto al 100% e blocca valori superiori al subtotale o malformati', () => {
+  const draft = newDraft('flat')
+  draft.title = 'Ingresso'
+  Object.assign(draft.flat[0], { label: 'Protezione', price: '25' })
+  draft.discount = '25'
+  assert.equal(estimate(draft).total, 0)
+  assert.equal(previewProblem(draft), null)
+  for (const discount of ['25,01', '-1', '1e2']) {
+    draft.discount = discount
+    assert.equal(estimate(draft).total, null)
+    assert.equal(previewProblem(draft)?.field, 'discount')
+  }
+})
+
+test('blocca un subtotale oltre il limite intero rappresentabile', () => {
+  const draft = newDraft('flat')
+  draft.title = 'Limite'
+  draft.flat = Array.from({ length: 91 }, (_, id) => ({
+    id: String(id), label: 'Voce', unit: 'hour', quantity: '999999,99', price: '999999,99',
+  }))
+  const result = estimate(draft)
+  assert.equal(result.overflow, true)
+  assert.equal(result.total, null)
+  assert.equal(previewProblem(draft)?.field, 'works')
+})
