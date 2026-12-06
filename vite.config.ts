@@ -13,6 +13,7 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{html,js,css,woff2,ttf,webp}'],
         navigateFallback: 'index.html',
+        navigateFallbackDenylist: [/\/api(?:\/|$)/, /\/v1(?:\/|$)/, /\/p(?:\/|$)/],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
       },
