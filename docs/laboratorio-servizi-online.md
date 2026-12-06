@@ -22,10 +22,10 @@ npm run build
 Lo staging usa il progetto Neon Free `myllo-v2-staging` a Francoforte (`aws-eu-central-1`), la branch `staging` e il database `myllo_staging`. Il progetto Vercel `myllo-v2-staging` usa `fra1` per la funzione Node e protegge le preview con accesso Vercel. Lo schema iniziale è applicato al database di staging. Il pilot usa dati sintetici.
 
 - `npm run db:staging:check` controlla la migrazione registrata. `npm run db:staging:apply` applica la migrazione in modo idempotente. Entrambi leggono `MYLLO_STAGING_DATABASE_URL`, una credenziale diretta da fornire solo nel contesto autorizzato di migrazione con TLS `verify-full`. Il runner rifiuta database con nomi diversi da `myllo_staging`.
-- `GET /api/staging-ready` verifica il registro delle migrazioni. La variabile sensibile `MYLLO_STAGING_READONLY_URL` è riservata alla preview Vercel. Il ruolo `myllo_staging_probe` accede soltanto al registro delle migrazioni. La risposta indica disponibilità con HTTP 200 oppure indisponibilità con HTTP 503.
+- `GET /api/staging-ready` verifica il registro delle migrazioni. Configurare la variabile sensibile `MYLLO_STAGING_READONLY_URL` esclusivamente per le preview Vercel. Il collegamento è in attesa di autorizzazione esplicita per il trasferimento della credenziale. Il ruolo `myllo_staging_probe` accede soltanto al registro delle migrazioni. La risposta indica disponibilità con HTTP 200 oppure indisponibilità con HTTP 503.
 - Il workflow `Deploy staging preview` parte su richiesta dal branch predefinito. Richiede il secret `VERCEL_TOKEN` nell’environment GitHub `staging` e le variabili `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` e `VERCEL_CLI_VERSION`. Prima del deploy esegue test, build e compilazione Vercel. Il risultato è una preview protetta.
 
-Restano da verificare ripristino, accessi extra UE, costo totale e limiti di utilizzo prima di introdurre account o dati di clienti.
+Vercel ha ricevuto il commit di riferimento ma il clone è fallito. Il workflow con CLI usa il checkout di GitHub Actions per compilare e caricare direttamente la preview. Il deploy e la verifica HTTP sono in sospeso. Prima del pilot verificare anche ripristino, accessi extra UE, costo totale e limiti di utilizzo.
 
 Il limite di 4 MB per il PDF pubblico e l’intervallo tecnico 1 minuto–365 giorni sono guardrail del laboratorio. La preferenza di scadenza del titolare va raccolta in onboarding o prima della prima pubblicazione. Questo laboratorio non distribuisce file o account a clienti e non abilita condivisione dalla build Myllo.
 
