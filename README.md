@@ -37,3 +37,7 @@ Per Android esegui `npm run build` e `npx cap sync android`. Il progetto usa Cap
 **Clienti e richieste** registra gli interventi e i canali di origine, mostra i richiami arretrati, di oggi e futuri e apre le bozze collegate alla richiesta. L’apertura del telefono o dell’email rimanda alla rispettiva app. Gli invii e gli esiti si registrano nello storico della copia esatta. Le integrazioni di messaggistica sono nel backlog.
 
 Il backup include anche listino, impostazione di presentazione, clienti, richieste e storico commerciale. La versione 3 può importare copie create con le versioni 1 e 2.
+
+## Servizi online in laboratorio
+
+`npm test` include verifiche sintetiche per separazione tra workspace, sincronizzazione e accesso cliente alla copia PDF. Account, servizi persistenti e pubblicazione remota seguono le milestone già definite. [Laboratorio dei servizi online](docs/laboratorio-servizi-online.md)
