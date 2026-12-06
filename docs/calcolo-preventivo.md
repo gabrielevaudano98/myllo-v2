@@ -21,3 +21,9 @@ I fixture calcolano ora €713,48 ed €513,28→€547,28 a partire dalle dimen
 ## Anteprima stampabile
 
 Essenziale e Fascia verde usano le righe dello stesso risultato di calcolo. Chi prepara il preventivo può scegliere se stampare misure e tariffe e se mostrare gli importi delle singole voci. I totali restano visibili. Le preferenze si salvano nella singola bozza. La funzionalità usa la stampa del browser, con emissione autonoma, archiviazione immutabile e profili riusabili da completare in #10 e #14.
+
+## Copie PDF emesse in locale
+
+«Archivia PDF» salva la bozza e aggiunge il documento nella stessa transazione IndexedDB. Il record conserva proiezione cliente, risultato presentato, profilo, versioni di calcolo e renderer, revisione della bozza, riferimento UUID e SHA-256 dei byte. Il riferimento locale è provvisorio per il pilot. La pubblicazione e la numerazione commerciale vanno chiuse prima di usare dati reali. Una modifica alla bozza può generare una nuova copia. L’archivio riscarica l’originale dopo il controllo SHA-256.
+
+Il generatore usa font Archivo locali e il bundle funziona senza rete dopo il primo caricamento Web. Il font copre l’italiano. Un carattere che manca nel font impedisce l’emissione e conserva la bozza. La stampa dell’anteprima resta disponibile.

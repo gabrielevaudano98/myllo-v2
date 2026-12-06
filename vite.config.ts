@@ -11,7 +11,7 @@ export default defineConfig({
       injectRegister: null,
       manifest: false,
       workbox: {
-        globPatterns: ['**/*.{html,js,css,woff2,webp}'],
+        globPatterns: ['**/*.{html,js,css,woff2,ttf,webp}'],
         navigateFallback: 'index.html',
         cleanupOutdatedCaches: true,
         clientsClaim: true,

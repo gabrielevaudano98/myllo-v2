@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { DraftConflict, listDrafts, saveDraft } from './drafts'
+import { BackupPanel } from './BackupPanel'
+import { downloadLocalFile } from './localFiles'
+import { ArchiveUpgradeBlocked, DraftConflict, listDocuments, listDrafts, saveDraft } from './drafts'
+import { pdfDigest, prepareDocument, visibleQuote, type ArchivedDocument } from './documents'
 import { blankMeasures, defaultPresentation, displayTitle, estimate, euro, newDraft, newLine, newRoom, previewProblem, quantityText, roomSurfaces, type Draft, type Room, type RoomMeasures, type Presentation, type WorkLine, type MeasuredLine, type Mode, type Unit } from './quote'
 
 type Screen = 'home' | 'editor' | 'preview'
@@ -21,10 +24,13 @@ function ChoiceDialog({ label, open, onClose, children }: { label: string; open:
 export function App() {
   const [screen, setScreen] = useState<Screen>('home')
   const [drafts, setDrafts] = useState<Draft[]>([])
+  const [archive, setArchive] = useState<ArchivedDocument[]>([])
+  const [archived, setArchived] = useState<ArchivedDocument | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
+  const [storageBlocked, setStorageBlocked] = useState(false)
   const [storage, setStorage] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [notice, setNotice] = useState<Feedback | null>(null)
   const [issue, setIssue] = useState<ReturnType<typeof previewProblem>>(null)
@@ -35,12 +41,17 @@ export function App() {
   const pendingFocus = useRef('')
   const lastScreen = useRef<Screen>('home')
 
-  function refresh() {
-    setStorage('loading')
-    listDrafts().then(items => { setDrafts(items); setStorage('ready') }, () => setStorage('failed'))
+  function refresh(showLoading = true) {
+    if (showLoading) setStorage('loading')
+    Promise.all([listDrafts(), listDocuments()]).then(([draftList, documents]) => {
+      setDrafts(draftList)
+      setArchive(documents)
+      setStorageBlocked(false)
+      setStorage('ready')
+    }, error => { setStorageBlocked(error instanceof ArchiveUpgradeBlocked); setStorage('failed') })
   }
 
-  useEffect(refresh, [])
+  useEffect(() => { refresh() }, [])
   useEffect(() => {
     const ready = () => setOfflineReady(true)
     void navigator.serviceWorker?.getRegistration().then(registration => {
@@ -78,6 +89,7 @@ export function App() {
   function goHome() {
     setLeave(false)
     setDraft(null)
+    setArchived(null)
     setDirty(false)
     setNotice(null)
     setScreen('home')
@@ -86,6 +98,7 @@ export function App() {
   function edit(value: Draft) {
     setPicker(false)
     setDraft(value)
+    setArchived(archive.find(item => item.draftId === value.id && item.draftRevision === value.revision) ?? null)
     setDirty(value.revision === 0)
     setIssue(null)
     setNotice(null)
@@ -97,12 +110,13 @@ export function App() {
     if (field) pendingFocus.current = field
     setDraft(value => value && update(value))
     setDirty(true)
+    setArchived(null)
     setNotice(null)
     setIssue(null)
   }
 
   async function save(exit = false) {
-    if (!draft || savingRef.current) return
+    if (!draft || savingRef.current || !dirty) return
     savingRef.current = true
     setSaving(true)
     try {
@@ -119,6 +133,44 @@ export function App() {
     } finally {
       savingRef.current = false
       setSaving(false)
+    }
+  }
+
+  async function archivePdf() {
+    if (!draft || savingRef.current || archived) return
+    savingRef.current = true
+    setSaving(true)
+    setNotice(null)
+    try {
+      const file = await prepareDocument(draft)
+      const saved = await saveDraft(draft, file)
+      setDraft(saved)
+      setDrafts(items => [saved, ...items.filter(item => item.id !== saved.id)])
+      setArchive(items => [file, ...items])
+      setArchived(file)
+      setDirty(false)
+      setNotice({ message: 'PDF archiviato. Puoi scaricare la copia originale.', error: false })
+    } catch (error) {
+      setNotice({ message: error instanceof DraftConflict
+        ? 'La bozza è cambiata in un’altra scheda. Le modifiche sono ancora qui.'
+        : error instanceof Error && error.name === 'PdfRenderingError'
+          ? error.message
+          : 'Il PDF non è stato archiviato. La bozza resta disponibile.', error: true })
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+
+  async function downloadPdf(file: ArchivedDocument) {
+    try {
+      if (await pdfDigest(file.pdf) !== file.sha256) {
+        setNotice({ message: 'La copia PDF non è leggibile. Recuperala da un backup.', error: true })
+        return
+      }
+      await downloadLocalFile(file.pdf, `${file.snapshot.reference}.pdf`)
+    } catch {
+      setNotice({ message: 'Non è stato possibile scaricare la copia. Riprova dall’archivio.', error: true })
     }
   }
 
@@ -264,6 +316,7 @@ export function App() {
   const latest = drafts[0]
   const latestAmounts = latest && estimate(latest)
   const amounts = draft && estimate(draft)
+  const publicCopy = draft && amounts && screen === 'preview' ? visibleQuote(draft, amounts) : null
   const total = amounts?.ready && amounts.total !== null ? euro(amounts.total) : '—'
   const totalLabel = amounts?.ready && amounts.ready < amounts.rows.length ? 'Totale parziale' : 'Totale'
 
@@ -280,7 +333,7 @@ export function App() {
         </div>
         {storage === 'loading' && <p role="status">Apro l’archivio locale…</p>}
         {storage === 'failed' && <div className="surface state"><h2>Archivio locale non disponibile</h2>
-          <p>Consenti l’archiviazione in questo browser e riprova.</p><button className="action secondary" onClick={refresh}>Riprova</button></div>}
+          <p>{storageBlocked ? 'Chiudi le altre schede di Myllo e riprova.' : 'Consenti l’archiviazione in questo browser e riprova.'}</p><button className="action secondary" onClick={() => refresh()}>Riprova</button></div>}
         {storage === 'ready' && !latest && <section className="feature empty"><div className="feature-body"><h2>Il tuo primo preventivo</h2>
           <p>Inizia dall’importo del lavoro oppure inserisci le misure stanza per stanza.</p></div><div className="feature-art" aria-hidden="true" /></section>}
         {storage === 'ready' && latest && <>
@@ -295,6 +348,15 @@ export function App() {
             </button></li>)}
           </ul></section>}
         </>}
+        {storage === 'ready' && archive.length > 0 && <section className="list-section">
+          <h2>PDF archiviati</h2><ul className="surface draft-list">{archive.map(file => <li key={file.id}>
+            <button type="button" onClick={() => void downloadPdf(file)}>
+              <strong>{file.snapshot.title}</strong><small className="archive-reference">{file.snapshot.reference} · Scarica PDF</small>
+            </button>
+          </li>)}</ul>
+        </section>}
+        {notice?.error && <p className="message error" role="alert">{notice.message}</p>}
+        {storage === 'ready' && <div className="archive-tools"><BackupPanel onRestored={() => refresh(false)} /></div>}
         {offlineReady && <p className="offline-note muted">Myllo è disponibile anche senza rete su questo browser.</p>}
       </>}
       {screen === 'editor' && draft && <div>
@@ -333,27 +395,31 @@ export function App() {
             {field('discount', 'Sconto (€) · Facoltativo', draft.discount ?? '', discount => change(value => ({ ...value, discount })), true, '0,00')}
             {amounts?.discount ? <p className="muted">Subtotale {euro(amounts.subtotal ?? 0)}</p> : null}
             <div className="summary-actions"><button type="button" className="action secondary" disabled={saving} onClick={preview}>Anteprima</button>
-              <button className="action primary" disabled={saving} type="submit">{saving ? 'Salvataggio…' : 'Salva bozza'}</button></div>
+              <button className="action primary" disabled={saving || !dirty} type="submit">{saving ? 'Salvataggio…' : 'Salva bozza'}</button></div>
             {!leave && notice && <p className={notice.error ? 'message error' : 'message'} role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
             {notice?.message.includes('un’altra scheda') && <button type="button" className="action secondary" onClick={() => change(value => ({ ...value, id: crypto.randomUUID(), revision: 0 }))}>Prepara una nuova bozza</button>}
           </aside>
         </form>
       </div>}
-      {screen === 'preview' && draft && amounts && <>
-        <button className="back" onClick={() => setScreen('editor')}>← Preventivo</button>
-        <div className="page-head"><h1 tabIndex={-1} ref={heading}>Anteprima</h1><button className="action primary" onClick={() => window.print()}>Stampa o salva PDF</button></div>
+      {screen === 'preview' && draft && publicCopy && <>
+        <button className="back" disabled={saving} onClick={() => setScreen('editor')}>← Preventivo</button>
+        <div className="page-head"><h1 tabIndex={-1} ref={heading}>Anteprima</h1>
+          {archived
+            ? <button className="action primary" onClick={() => void downloadPdf(archived)}>Scarica PDF originale</button>
+            : <button className="action primary" disabled={saving} onClick={() => void archivePdf()}>{saving ? 'Archiviazione…' : 'Archivia PDF'}</button>}
+        </div>
         <div className="preview-layout">
         <article className={presentation.style === 'band' ? 'document band' : 'document'}>
-          <header className="document-heading"><p className="eyebrow">Preventivo lavori</p><h2>{displayTitle(draft)}</h2></header>
-          {draft.client.trim() && <p className="muted">Per {draft.client.trim()}</p>}
-          <ul className="doc-list">{amounts.rows.map(({ line, room, unit, quantity, rate, amount }) => <li key={line.id}><span>{room ? `${room.name} · ` : ''}{line.label}
-            {presentation.showMeasures && unit !== 'fixed' && quantity !== null && rate !== null && <small>{quantityText(quantity)} {unit === 'sqm' ? 'm²' : 'h'} × {euro(rate)}/{unit === 'sqm' ? 'm²' : 'h'}</small>}</span>
-            {presentation.showRowAmounts && <strong className="money">{amount === null ? '—' : euro(amount)}</strong>}</li>)}</ul>
-          {amounts.discount > 0 && amounts.subtotal !== null && <dl className="document-breakdown">
-            <div><dt>Subtotale</dt><dd className="money">{euro(amounts.subtotal)}</dd></div>
-            <div><dt>Sconto</dt><dd className="money">− {euro(amounts.discount)}</dd></div>
+          <header className="document-heading"><p className="eyebrow">Preventivo lavori</p><h2>{publicCopy.title}</h2></header>
+          {publicCopy.client && <p className="muted">Per {publicCopy.client}</p>}
+          <ul className="doc-list">{publicCopy.rows.map(({ description, detail, amount }, index) => <li key={index}>
+            <span>{description}{detail && <small>{detail}</small>}</span>
+            {amount && <strong className="money">{amount}</strong>}</li>)}</ul>
+          {publicCopy.discount && <dl className="document-breakdown">
+            <div><dt>Subtotale</dt><dd className="money">{publicCopy.subtotal}</dd></div>
+            <div><dt>Sconto</dt><dd className="money">− {publicCopy.discount}</dd></div>
           </dl>}
-          <div className="document-total"><span>Totale prima dell’eventuale IVA</span><strong className="money">{total}</strong></div>
+          <div className="document-total"><span>Totale prima dell’eventuale IVA</span><strong className="money">{publicCopy.total}</strong></div>
         </article>
         <aside className="surface presentation" aria-label="Presentazione del preventivo">
           <h2>Presentazione</h2>
@@ -366,6 +432,7 @@ export function App() {
           <label className="presentation-check"><input type="checkbox" checked={presentation.showRowAmounts} disabled={saving}
             onChange={event => changePresentation({ showRowAmounts: event.target.checked })} />Mostra importi delle singole voci</label>
           <button type="button" className="action secondary" disabled={saving || !dirty} onClick={() => void save()}>{saving ? 'Salvataggio…' : 'Salva bozza'}</button>
+          <button type="button" className="action secondary" disabled={saving} onClick={() => window.print()}>Stampa anteprima</button>
           {!leave && notice && <p className={notice.error ? 'message error' : 'message'} role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
         </aside>
         </div>

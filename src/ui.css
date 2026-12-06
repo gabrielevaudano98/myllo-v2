@@ -189,3 +189,8 @@ dialog::backdrop { background: var(--scrim) }
   .presentation { display: none !important }
   .document.band .document-heading { print-color-adjust: exact }
 }
+
+.archive-reference { overflow-wrap: anywhere }
+.archive-tools { margin-top: var(--s6) }
+.backup-form { display: grid; gap: var(--s3); padding-top: var(--s4) }
+.backup-form .action { justify-self: start }
