@@ -4,6 +4,9 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "regions": ["fra1"],
+  "functions": {
+    "api/*.ts": { "regions": ["fra1"] }
+  },
   "rewrites": [
     { "source": "/v1/workspaces/self", "destination": "/api/owner-workspace" }
   ]
