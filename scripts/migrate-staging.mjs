@@ -9,6 +9,7 @@ const migrationFiles = [
   { id: '002-pdf-attestation', path: new URL('../server/schema/002-pdf-attestation.sql', import.meta.url) },
   { id: '003-pdf-upload-reservations', path: new URL('../server/schema/003-pdf-upload-reservations.sql', import.meta.url) },
   { id: '004-pdf-upload-claims', path: new URL('../server/schema/004-pdf-upload-claims.sql', import.meta.url) },
+  { id: '005-pdf-upload-rate-limits', path: new URL('../server/schema/005-pdf-upload-rate-limits.sql', import.meta.url) },
 ]
 const ledger = 'myllo_migrations.schema_migration'
 const lockKey = [1_298_604_367, 1_397_142_855]
@@ -181,7 +182,9 @@ async function schemaStatus(client) {
           ('upload', 'confirm_pdf_upload',
            'myllo_v1.confirm_pdf_upload(jsonb,jsonb)', 'myllo_pdf_seal_owner', 'myllo_pdf_sealer', true),
           ('upload_claim', 'claim_pdf_upload_operation',
-           'myllo_v1.claim_pdf_upload_operation(uuid,uuid,uuid,text,text)', 'myllo_pdf_claim_owner', 'myllo_pdf_sealer', true)
+           'myllo_v1.claim_pdf_upload_operation(uuid,uuid,uuid,text,text)', 'myllo_pdf_claim_owner', 'myllo_pdf_sealer', true),
+          ('upload_quota', 'consume_pdf_upload_quota',
+           'myllo_v1.consume_pdf_upload_quota(uuid,uuid,text)', 'myllo_pdf_limit_owner', 'myllo_pdf_sealer', true)
     ), function_status AS (
         SELECT e.family, count(*)::integer AS present,
                (count(*) FILTER (WHERE p.oid = pg_catalog.to_regprocedure(e.signature)
@@ -219,6 +222,9 @@ async function schemaStatus(client) {
         SELECT p.polrelid, p.polpermissive, p.polcmd, p.polroles, p.polqual, p.polwithcheck, c.relrowsecurity, c.relforcerowsecurity
         FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
         WHERE p.polrelid = pg_catalog.to_regclass('myllo_v1.command_receipt') AND p.polname = 'pdf_upload_claim_scope'
+    ), quota_table AS (
+        SELECT c.oid, c.relkind, c.relrowsecurity, c.relforcerowsecurity
+        FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass('myllo_v1.pdf_upload_quota')
     )
     SELECT pg_catalog.to_regnamespace('myllo_v1') IS NOT NULL AS schema_present,
            (SELECT count(*)::integer FROM pg_catalog.pg_class c WHERE c.relkind = 'r' AND c.oid IN (
@@ -242,6 +248,32 @@ async function schemaStatus(client) {
                  AND $predicate$(operation_family = ANY (ARRAY['pdf_upload_reserve'::text, 'pdf_upload_complete'::text]))$predicate$
                      = ALL (ARRAY[pg_catalog.pg_get_expr(p.polqual, p.polrelid), pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid)])
            ) AS claim_policy_ready,
+           coalesce((SELECT present FROM function_status WHERE family = 'upload_quota'), 0) AS quota_functions,
+           coalesce((SELECT ready FROM function_status WHERE family = 'upload_quota'), 0) AS quota_ready_functions,
+           EXISTS (SELECT 1 FROM quota_table) AS quota_table_present,
+           EXISTS (
+               SELECT 1 FROM quota_table q WHERE q.relkind = 'r' AND q.relrowsecurity AND q.relforcerowsecurity
+                 AND 3 = (
+                     SELECT count(*) FROM (VALUES ('workspace_id', 'pg_catalog.uuid'), ('operation_kind', 'pg_catalog.text'),
+                         ('scheduled_at', 'pg_catalog.timestamptz')) e(column_name, type_name)
+                     JOIN pg_catalog.pg_attribute a ON a.attrelid = q.oid AND a.attname = e.column_name
+                         AND a.atttypid = pg_catalog.to_regtype(e.type_name)
+                     WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attnotnull
+                 )
+                 AND EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_constraint k
+                     WHERE k.conrelid = q.oid AND k.contype = 'p' AND k.convalidated
+                       AND pg_catalog.pg_get_constraintdef(k.oid) = 'PRIMARY KEY (workspace_id, operation_kind)'
+                 )
+           ) AS quota_table_ready,
+           EXISTS (
+               SELECT 1 FROM quota_table q JOIN pg_catalog.pg_policy p ON p.polrelid = q.oid
+               JOIN pg_catalog.pg_roles r ON r.rolname = 'myllo_pdf_limit_owner'
+               WHERE p.polname = 'pdf_upload_quota_workspace' AND p.polpermissive AND p.polcmd = '*' AND p.polroles = ARRAY[r.oid]
+                 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy extra WHERE extra.polrelid = q.oid AND extra.oid <> p.oid)
+                 AND $predicate$((workspace_id)::text = current_setting('app.workspace_id'::text, true))$predicate$
+                     = ALL (ARRAY[pg_catalog.pg_get_expr(p.polqual, p.polrelid), pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid)])
+           ) AS quota_policy_ready,
            EXISTS (SELECT 1 FROM upload_epoch) AS upload_epoch_present,
            EXISTS (SELECT 1 FROM upload_epoch WHERE atttypid = pg_catalog.to_regtype('pg_catalog.uuid')) AS upload_epoch_uuid,
            EXISTS (
@@ -287,6 +319,13 @@ function validateSchema(status, appliedCount) {
   }
   if (appliedCount < 4 && (status.claim_policy_present || status.claim_functions !== 0)) {
     throw new StagingMigrationError('Esistono oggetti per le richieste di caricamento PDF senza la ricevuta della migrazione 004.')
+  }
+  if (appliedCount >= 5 && (!status.quota_table_ready || !status.quota_policy_ready
+    || status.quota_functions !== 1 || status.quota_ready_functions !== 1)) {
+    throw new StagingMigrationError('La struttura o i permessi registrati nella migrazione 005 non sono integri.')
+  }
+  if (appliedCount < 5 && (status.quota_table_present || status.quota_functions !== 0)) {
+    throw new StagingMigrationError('Esistono oggetti per i limiti di caricamento PDF senza la ricevuta della migrazione 005.')
   }
 }
 

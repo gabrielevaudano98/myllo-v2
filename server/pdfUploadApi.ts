@@ -21,7 +21,7 @@ export type PdfUploadApiDependencies = {
   // Persist the operation identity before side effects. Exact retries are accepted.
   claimOperation(operation: Operation): Promise<'accepted' | 'conflict' | 'stale'>
   // Return retry delay in seconds when the workspace has exceeded its quota.
-  limit(workspace: Workspace, kind: Operation['kind']): Promise<number | null>
+  limit(workspace: Workspace, kind: Operation['kind']): Promise<number | 'stale' | null>
   // Sign only the specified private staging PUT and bind the supplied constraints.
   signStagingPut(input: {
     key: string; mediaType: 'application/pdf'; sha256: string; byteCount: number; expiresAt: number
@@ -140,6 +140,7 @@ export function pdfUploadApi(dependencies: PdfUploadApiDependencies) {
       const conflictOrStale = async () => await stillCurrent() ? conflict() : stale()
 
       const delay = await dependencies.limit(workspace, begin ? 'reserve' : 'complete')
+      if (delay === 'stale') return stale()
       if (delay !== null) {
         if (!Number.isSafeInteger(delay) || delay < 1) return unavailable()
         return problem(429, 'upload_rate_limited', 'Troppi caricamenti. Riprova tra poco.', delay)

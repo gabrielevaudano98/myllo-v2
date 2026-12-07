@@ -148,6 +148,7 @@ test('il limite e la destinazione autorizzata falliscono senza esporre credenzia
   const limited = await pdfUploadApi({ ...dependencies, limit: async () => 11 })(request(begin, body))
   assert.equal(limited.status, 429)
   assert.equal(limited.headers.get('retry-after'), '11')
+  assert.equal((await pdfUploadApi({ ...dependencies, limit: async () => 'stale' })(request(begin, body))).status, 410)
   assert.deepEqual(calls, [])
   const responses: Awaited<ReturnType<PdfUploadApiDependencies['signStagingPut']>>[] = [
     { uploadUrl: 'https://other.example/?signature=secret', requiredHeaders: { 'content-type': 'application/pdf' } },

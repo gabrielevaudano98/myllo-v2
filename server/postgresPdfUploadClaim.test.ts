@@ -6,6 +6,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { pdfUploadApi } from './pdfUploadApi.ts'
 import { postgresPdfSealing } from './postgresPdfSealing.ts'
 import { postgresPdfUploadClaim } from './postgresPdfUploadClaim.ts'
+import { postgresPdfUploadLimit } from './postgresPdfUploadLimit.ts'
 import type { RunTransaction } from './postgresWorkspace.ts'
 
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
@@ -17,7 +18,7 @@ const sha256 = createHash('sha256').update(bytes).digest('hex')
 test('le chiavi HTTP persistono senza URL firmati e restano vincolate all’operazione e all’epoca', async () => {
   const db = await PGlite.create()
   try {
-    for (const migration of ['reference.sql', '003-pdf-upload-reservations.sql', '004-pdf-upload-claims.sql']) {
+    for (const migration of ['reference.sql', '003-pdf-upload-reservations.sql', '004-pdf-upload-claims.sql', '005-pdf-upload-rate-limits.sql']) {
       await db.exec(await readFile(new URL(`./schema/${migration}`, import.meta.url), 'utf8'))
     }
     await db.query('insert into myllo_v1.workspace (id, recovery_epoch) values ($1,$2),($3,$4)',
@@ -49,7 +50,7 @@ test('le chiavi HTTP persistono senza URL firmati e restano vincolate all’oper
       storageOrigins: new Set([storage]),
       repository,
       claimOperation,
-      limit: async () => null,
+      limit: postgresPdfUploadLimit(transaction),
       signStagingPut: async () => ({
         uploadUrl: `${storage}/temporary?signature=fixture`,
         requiredHeaders: { 'content-type': 'application/pdf' },

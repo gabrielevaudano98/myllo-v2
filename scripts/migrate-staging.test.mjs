@@ -16,13 +16,15 @@ const reference = await readFile(new URL('../server/schema/reference.sql', impor
 const pdfSchema = await readFile(new URL('../server/schema/002-pdf-attestation.sql', import.meta.url), 'utf8')
 const uploadSchema = await readFile(new URL('../server/schema/003-pdf-upload-reservations.sql', import.meta.url), 'utf8')
 const claimSchema = await readFile(new URL('../server/schema/004-pdf-upload-claims.sql', import.meta.url), 'utf8')
+const quotaSchema = await readFile(new URL('../server/schema/005-pdf-upload-rate-limits.sql', import.meta.url), 'utf8')
 const migrations = [
   prepareMigration(reference),
   prepareMigration(pdfSchema, '002-pdf-attestation'),
   prepareMigration(uploadSchema, '003-pdf-upload-reservations'),
   prepareMigration(claimSchema, '004-pdf-upload-claims'),
+  prepareMigration(quotaSchema, '005-pdf-upload-rate-limits'),
 ]
-const [referenceMigration, pdfMigration, uploadMigration, claimMigration] = migrations
+const [referenceMigration, pdfMigration, uploadMigration, claimMigration, quotaMigration] = migrations
 const receipt = ({ id, checksum }) => ({ migration_id: id, sha256: checksum })
 
 const referenceCatalog = { schema_present: true, reference_tables: 2 }
@@ -32,9 +34,12 @@ const uploadCatalog = {
   upload_epoch_present: true, upload_epoch_uuid: true, upload_epoch_trigger: true, upload_epoch_constraint: true,
 }
 const claimCatalog = { claim_functions: 1, claim_ready_functions: 1, claim_policy_present: true, claim_policy_ready: true }
+const quotaCatalog = {
+  quota_functions: 1, quota_ready_functions: 1, quota_table_present: true, quota_table_ready: true, quota_policy_ready: true,
+}
 const catalogByMigration = new Map([
   [referenceMigration, referenceCatalog], [pdfMigration, pdfCatalog], [uploadMigration, uploadCatalog],
-  [claimMigration, claimCatalog],
+  [claimMigration, claimCatalog], [quotaMigration, quotaCatalog],
 ])
 
 function fakeClient({ database = 'myllo_staging', applied = [], overrides = {}, failSql, commitCommand = 'COMMIT' } = {}) {
@@ -60,6 +65,11 @@ function fakeClient({ database = 'myllo_staging', applied = [], overrides = {}, 
       claim_ready_functions: 0,
       claim_policy_present: false,
       claim_policy_ready: false,
+      quota_functions: 0,
+      quota_ready_functions: 0,
+      quota_table_present: false,
+      quota_table_ready: false,
+      quota_policy_ready: false,
     }, ...appliedCatalog, overrides),
   }
   let transaction
@@ -147,7 +157,8 @@ test('estrae solo il corpo del wrapper e conserva commenti e blocchi DO', () => 
   assert.equal(referenceMigration.checksum, '7ce3cc57fa964b34775c72257356dfe69ae2807c1491e634195f65e25e4179aa')
   assert.equal(pdfMigration.checksum, 'bd3a51e0bfaa5e4cce5fc25bbeddbfbe2ba32ed0f31839a0fdaab36a559bb68a')
   assert.equal(uploadMigration.checksum, 'a82092bb1a7a5bb4e1564a160573825eb8bebe7af736221adf03bbbcbc5ab0ef')
-  assert.equal(claimMigration.checksum, createHash('sha256').update(claimSchema).digest('hex'))
+  assert.equal(claimMigration.checksum, '77536ef8cf21b120695cd4a6b5bbb47641d8eeea1819f8fbc18c00e6ea66b8ce')
+  assert.equal(quotaMigration.checksum, createHash('sha256').update(quotaSchema).digest('hex'))
   assert.match(referenceMigration.sql, /CREATE SCHEMA myllo_v1;/)
   assert.match(referenceMigration.sql, /DO \$\$\nDECLARE/)
   for (const migration of migrations) {
@@ -197,7 +208,7 @@ test('applica tutte le migrazioni una sola volta, in ordine e nella stessa trans
 })
 
 test('applica solo le migrazioni mancanti quando le ricevute esistenti sono valide', async () => {
-  for (const prefixLength of [1, 2, 3]) {
+  for (let prefixLength = 1; prefixLength < migrations.length; prefixLength += 1) {
     const client = fakeClient({ applied: migrations.slice(0, prefixLength).map(receipt) })
     assert.deepEqual(await run(client, 'check'), { status: 'pending', changed: false })
     assert.deepEqual(await run(client), { status: 'applied', changed: true })
@@ -214,16 +225,19 @@ test('rifiuta mutazioni dei checksum, buchi, migrazioni sconosciute e divergenze
   const second = receipt(pdfMigration)
   const third = receipt(uploadMigration)
   const fourth = receipt(claimMigration)
+  const fifth = receipt(quotaMigration)
   for (const options of [
     { database: 'production' },
     { applied: [{ ...first, sha256: 'a'.repeat(64) }] },
     { applied: [first, { ...second, sha256: 'a'.repeat(64) }] },
     { applied: [first, second, { ...third, sha256: 'a'.repeat(64) }] },
     { applied: [first, second, third, { ...fourth, sha256: 'a'.repeat(64) }] },
-    { applied: [first, second, third, fourth, { migration_id: '005-future', sha256: 'a'.repeat(64) }] },
+    { applied: [first, second, third, fourth, { ...fifth, sha256: 'a'.repeat(64) }] },
+    { applied: [first, second, third, fourth, fifth, { migration_id: '006-future', sha256: 'a'.repeat(64) }] },
     { applied: [second] },
     { applied: [first, third] },
     { applied: [first, second, fourth] },
+    { applied: [first, second, third, fifth] },
     { applied: [first], overrides: { reference_tables: 1 } },
     { applied: [first], overrides: { pdf_functions: 1 } },
     { applied: [first, second], overrides: { pdf_ready_functions: 1 } },
@@ -241,6 +255,13 @@ test('rifiuta mutazioni dei checksum, buchi, migrazioni sconosciute e divergenze
     { applied: [first, second, third, fourth], overrides: { claim_functions: 2 } },
     { applied: [first, second, third, fourth], overrides: { claim_ready_functions: 0 } },
     { applied: [first, second, third, fourth], overrides: { claim_policy_ready: false } },
+    { applied: [first, second, third, fourth], overrides: { quota_functions: 1 } },
+    { applied: [first, second, third, fourth], overrides: { quota_table_present: true } },
+    { applied: [first, second, third, fourth, fifth], overrides: { claim_policy_ready: false } },
+    { applied: [first, second, third, fourth, fifth], overrides: { quota_functions: 2 } },
+    { applied: [first, second, third, fourth, fifth], overrides: { quota_ready_functions: 0 } },
+    { applied: [first, second, third, fourth, fifth], overrides: { quota_table_ready: false } },
+    { applied: [first, second, third, fourth, fifth], overrides: { quota_policy_ready: false } },
     { overrides: { schema_present: true } },
     { overrides: { ledger_present: true } },
   ]) {
@@ -253,14 +274,14 @@ test('rifiuta mutazioni dei checksum, buchi, migrazioni sconosciute e divergenze
 
 test('rifiuta un piano incompleto o invertito prima di aprire la transazione', async () => {
   const client = fakeClient()
-  for (const plan of [[], migrations.slice(0, 3), [...migrations].reverse()]) {
+  for (const plan of [[], migrations.slice(0, -1), [...migrations].reverse()]) {
     await assert.rejects(run(client, 'apply', plan), /piano delle migrazioni/)
   }
   assert.equal(client.queries.length, 0)
 })
 
 test('annulla solo le migrazioni della transazione in corso quando una fase fallisce', async () => {
-  for (const failIndex of [1, 2, 3]) {
+  for (let failIndex = 1; failIndex < migrations.length; failIndex += 1) {
     const prior = migrations.slice(0, failIndex)
     const failSql = migrations[failIndex].id
     const failing = fakeClient({ failSql })
@@ -335,15 +356,33 @@ test('applica i file reali in un PostgreSQL incorporato e rileva un permesso cam
       await assert.rejects(execute('check'), /migrazione 004/)
       await db.exec(`${alterClaimPolicy} ${clause} (${allowedClaims})`)
     }
+    const quotaFunction = 'myllo_v1.consume_pdf_upload_quota(uuid,uuid,text)'
+    await db.exec(`GRANT EXECUTE ON FUNCTION ${quotaFunction} TO myllo_unrelated_fixture`)
+    await assert.rejects(execute('check'), /migrazione 005/)
+    await db.exec(`REVOKE EXECUTE ON FUNCTION ${quotaFunction} FROM myllo_unrelated_fixture`)
+    await db.exec('ALTER TABLE myllo_v1.pdf_upload_quota NO FORCE ROW LEVEL SECURITY')
+    await assert.rejects(execute('check'), /migrazione 005/)
+    await db.exec('ALTER TABLE myllo_v1.pdf_upload_quota FORCE ROW LEVEL SECURITY')
+    const alterQuotaPolicy = 'ALTER POLICY pdf_upload_quota_workspace ON myllo_v1.pdf_upload_quota'
+    const quotaScope = "workspace_id::text = current_setting('app.workspace_id', true)"
+    for (const clause of ['USING', 'WITH CHECK']) {
+      await db.exec(`${alterQuotaPolicy} ${clause} (true)`)
+      await assert.rejects(execute('check'), /migrazione 005/)
+      await db.exec(`${alterQuotaPolicy} ${clause} (${quotaScope})`)
+    }
+    await db.exec('CREATE POLICY quota_drift ON myllo_v1.pdf_upload_quota USING (true)')
+    await assert.rejects(execute('check'), /migrazione 005/)
+    await db.exec('DROP POLICY quota_drift ON myllo_v1.pdf_upload_quota')
     assert.deepEqual(await execute('check'), { status: 'applied', changed: false })
   })
 ))
 
-test('aggiorna uno schema 003 con dati e conserva le ricevute precedenti anche dopo un errore 004', () => (
+test('aggiorna uno schema 004 con dati e conserva le ricevute precedenti anche dopo un errore 005', () => (
   withStagingDb(async (db, execute) => {
     await db.exec(reference)
     await db.exec(pdfSchema)
     await db.exec(uploadSchema)
+    await db.exec(claimSchema)
     await db.exec(`
       CREATE SCHEMA myllo_migrations;
       CREATE TABLE myllo_migrations.schema_migration (
@@ -351,7 +390,7 @@ test('aggiorna uno schema 003 con dati e conserva le ricevute precedenti anche d
       );
       INSERT INTO myllo_v1.workspace (id) VALUES ('00000000-0000-4000-8000-000000000001');
     `)
-    const previousMigrations = migrations.slice(0, 3)
+    const previousMigrations = migrations.slice(0, -1)
     for (const migration of previousMigrations) {
       await db.query(`INSERT INTO myllo_migrations.schema_migration (migration_id, sha256, applied_at)
         VALUES ($1, $2, '2026-12-01T00:00:00Z')`, [migration.id, migration.checksum])
@@ -360,15 +399,15 @@ test('aggiorna uno schema 003 con dati e conserva le ricevute precedenti anche d
     const { rows: prior } = await queryReceipts()
     assert.deepEqual(await execute('check'), { status: 'pending', changed: false })
 
-    const broken = prepareMigration(claimSchema.replace(/COMMIT;\s*$/u, 'SELECT 1 / 0; COMMIT;'), claimMigration.id)
+    const broken = prepareMigration(quotaSchema.replace(/COMMIT;\s*$/u, 'SELECT 1 / 0; COMMIT;'), quotaMigration.id)
     await assert.rejects(execute('apply', [...previousMigrations, broken]), /division by zero/)
     assert.deepEqual((await queryReceipts()).rows, prior)
     assert.deepEqual(await execute('check'), { status: 'pending', changed: false })
 
     assert.deepEqual(await execute('apply'), { status: 'applied', changed: true })
     const { rows: updated } = await queryReceipts()
-    assert.deepEqual(updated.slice(0, 3), prior)
-    assert.equal(updated[3].sha256, claimMigration.checksum)
+    assert.deepEqual(updated.slice(0, -1), prior)
+    assert.equal(updated.at(-1).sha256, quotaMigration.checksum)
     assert.equal((await db.query('SELECT count(*)::integer AS total FROM myllo_v1.workspace')).rows[0].total, 1)
   })
 ))
