@@ -21,7 +21,9 @@ npm run build
 
 Le nuove emissioni testuali usano il renderer 2 con gli stessi font Archivo nel browser e sul server, una versione fissata di jsPDF e metadati deterministici. Il laboratorio legge la proiezione cliente già approvata, rigenera il PDF e confronta tutti i byte con quelli della copia sigillata. La prova copre fusi orari diversi, campi media sconosciuti, copie troncate e alterazioni a parità di lunghezza. Le emissioni precedenti restano leggibili e ripristinabili dai byte archiviati.
 
-Il verificatore è un componente interno. Per il pilot restano da integrare il sigillo sullo storage, i digest della proiezione, l’attestazione transazionale, il ripristino sul provider e le verifiche di parità browser–server. Foto e note cliente richiedono una proiezione supportata dal renderer.
+Il servizio interno lega il controllo a workspace, preventivo, revisione ed epoca di ripristino. Ricalcola i digest SHA-256 della proiezione, della richiesta di rendering e dell’elenco media canonicalizzati secondo RFC 8785. Questa versione usa la proiezione testuale con elenco media vuoto. La richiesta include `rendererVersion`, `calculationVersion`, `snapshot` e `media`.
+
+L’adattatore di storage dovrà leggere la versione esatta dell’oggetto sigillato. L’adattatore di persistenza dovrà ricontrollare atomicamente la revisione e lo stato dell’oggetto prima di registrare la prova, anche in caso di retry. Entrambi sono simulati nei test locali. Prima del pilot restano il collegamento ai provider, il ripristino, il collaudo browser–server e il supporto per foto e note cliente.
 
 ## Staging UE
 
