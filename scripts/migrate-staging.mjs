@@ -3,8 +3,11 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const migrationPath = new URL('../server/schema/reference.sql', import.meta.url)
-const migrationId = '001-myllo-v1-reference'
+const migrationFiles = [
+  { id: '001-myllo-v1-reference', path: new URL('../server/schema/reference.sql', import.meta.url) },
+  // Migration 002 uses role membership options available since PostgreSQL 16.
+  { id: '002-pdf-attestation', path: new URL('../server/schema/002-pdf-attestation.sql', import.meta.url) },
+]
 const ledger = 'myllo_migrations.schema_migration'
 const lockKey = [1_298_604_367, 1_397_142_855]
 const stagingName = /^myllo_staging(?:_[a-z0-9_]+)?$/
@@ -153,9 +156,9 @@ export function unwrapMigrationSql(sql) {
   return sql.slice(first.end, last.start)
 }
 
-export function prepareMigration(source) {
+export function prepareMigration(source, id = migrationFiles[0].id) {
   return {
-    id: migrationId,
+    id,
     sql: unwrapMigrationSql(source),
     checksum: createHash('sha256').update(source, 'utf8').digest('hex'),
   }
@@ -163,11 +166,79 @@ export function prepareMigration(source) {
 
 async function schemaStatus(client) {
   const { rows: [status] } = await client.query(`
-    SELECT pg_catalog.to_regnamespace('myllo_v1') IS NOT NULL AS installed,
-           pg_catalog.to_regclass('myllo_v1.workspace') IS NOT NULL AS workspace_table,
-           pg_catalog.to_regclass('${ledger}') IS NOT NULL AS has_ledger
+    SELECT pg_catalog.to_regnamespace('myllo_v1') IS NOT NULL AS schema_present,
+           (SELECT count(*)::integer FROM pg_catalog.pg_class c WHERE c.relkind = 'r' AND c.oid IN (
+               pg_catalog.to_regclass('myllo_v1.workspace'),
+               pg_catalog.to_regclass('myllo_v1.publication_attestation')
+           )) AS reference_tables,
+           pg_catalog.to_regclass('${ledger}') IS NOT NULL AS ledger_present,
+           EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+               WHERE c.oid = pg_catalog.to_regclass('${ledger}') AND c.relkind = 'r') AS has_ledger,
+           (SELECT count(*)::integer FROM pg_catalog.pg_proc p
+               WHERE p.pronamespace = pg_catalog.to_regnamespace('myllo_v1')
+                 AND p.proname IN ('lock_pdf_revision_for_attestation', 'record_pdf_attestation')) AS pdf_functions,
+           (SELECT count(*)::integer FROM pg_catalog.pg_proc p
+               JOIN pg_catalog.pg_roles locker ON locker.oid = p.proowner
+               JOIN pg_catalog.pg_roles verifier ON verifier.rolname = 'myllo_pdf_verifier'
+               WHERE p.oid IN (
+                   pg_catalog.to_regprocedure('myllo_v1.lock_pdf_revision_for_attestation(uuid,uuid,uuid,uuid,integer)'),
+                   pg_catalog.to_regprocedure('myllo_v1.record_pdf_attestation(jsonb)')
+               ) AND locker.rolname = 'myllo_pdf_locker'
+                 AND NOT (locker.rolcanlogin OR locker.rolsuper OR locker.rolbypassrls)
+                 AND NOT (verifier.rolcanlogin OR verifier.rolsuper OR verifier.rolbypassrls)
+                 AND NOT pg_catalog.pg_has_role(verifier.oid, locker.oid, 'MEMBER')
+                 AND p.prosecdef AND p.provolatile = 'v'
+                 AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig)
+                 AND pg_catalog.has_schema_privilege(verifier.oid, p.pronamespace, 'USAGE')
+                 AND pg_catalog.has_function_privilege(verifier.oid, p.oid, 'EXECUTE')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+                     WHERE a.privilege_type = 'EXECUTE' AND (
+                         a.grantee NOT IN (locker.oid, verifier.oid)
+                         OR (a.grantee = verifier.oid AND a.is_grantable)
+                     )
+                 )
+                 AND NOT EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_class c
+                     WHERE c.relnamespace = p.pronamespace AND c.relkind IN ('r', 'p') AND (
+                         pg_catalog.has_any_column_privilege(verifier.oid, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+                         OR pg_catalog.has_table_privilege(verifier.oid, c.oid, 'DELETE,TRUNCATE,TRIGGER')
+                     )
+                 )) AS pdf_ready_functions
   `)
   return status
+}
+
+function validateSchema(status, appliedCount) {
+  if (status.ledger_present !== status.has_ledger) {
+    throw new StagingMigrationError('Il registro delle migrazioni non è una tabella valida.')
+  }
+  if (appliedCount >= 1 && (!status.has_ledger || !status.schema_present || status.reference_tables !== 2)) {
+    throw new StagingMigrationError('Lo schema registrato nella migrazione 001 non è presente per intero.')
+  }
+  if (appliedCount === 0 && status.schema_present) {
+    throw new StagingMigrationError('Lo schema Myllo esiste già senza la ricevuta della migrazione 001.')
+  }
+  if (appliedCount === 2 && (status.pdf_functions !== 2 || status.pdf_ready_functions !== 2)) {
+    throw new StagingMigrationError('Le funzioni o i permessi registrati nella migrazione 002 non sono integri.')
+  }
+  if (appliedCount < 2 && status.pdf_functions !== 0) {
+    throw new StagingMigrationError('Esistono funzioni PDF senza la ricevuta della migrazione 002.')
+  }
+}
+
+async function validateReceipts(client, migrations) {
+  const { rows } = await client.query(`SELECT migration_id, sha256 FROM ${ledger} ORDER BY migration_id`)
+  for (const [index, receipt] of rows.entries()) {
+    const migration = migrations[index]
+    if (!migration || receipt.migration_id !== migration.id) {
+      throw new StagingMigrationError('Il registro contiene migrazioni sconosciute o fuori sequenza.')
+    }
+    if (receipt.sha256 !== migration.checksum) {
+      throw new StagingMigrationError(`La migrazione ${migration.id} è già registrata con un checksum diverso.`)
+    }
+  }
+  return rows.length
 }
 
 async function checkedCommit(client) {
@@ -177,9 +248,13 @@ async function checkedCommit(client) {
 
 // The caller owns the connection. Network and SQL errors are preserved for the
 // caller; the CLI sanitizes them before reporting.
-export async function runStagingMigration(client, { action, config, migration }) {
+export async function runStagingMigration(client, { action, config, migrations }) {
   if (action !== 'apply' && action !== 'check') {
     throw new StagingMigrationError('Usa esattamente una delle opzioni: --check oppure --apply.')
+  }
+  if (!Array.isArray(migrations) || migrations.length !== migrationFiles.length
+    || migrationFiles.some(({ id }, index) => migrations[index]?.id !== id)) {
+    throw new StagingMigrationError('Il piano delle migrazioni di staging non è completo o ordinato.')
   }
 
   await client.query(action === 'check' ? 'BEGIN READ ONLY' : 'BEGIN')
@@ -187,6 +262,7 @@ export async function runStagingMigration(client, { action, config, migration })
     await client.query("SET LOCAL lock_timeout = '10s'")
     await client.query("SET LOCAL statement_timeout = '60s'")
     await client.query('SET LOCAL standard_conforming_strings = on')
+    await client.query('SET LOCAL search_path TO pg_catalog, pg_temp')
     const identity = await client.query('SELECT pg_catalog.current_database() AS database')
     if (identity.rows[0]?.database !== config.expectedDatabase) {
       throw new StagingMigrationError('Il database effettivo non coincide con il database di staging previsto.')
@@ -195,42 +271,35 @@ export async function runStagingMigration(client, { action, config, migration })
     const lock = action === 'check' ? 'pg_advisory_xact_lock_shared' : 'pg_advisory_xact_lock'
     await client.query(`SELECT pg_catalog.${lock}($1::integer, $2::integer)`, lockKey)
     const status = await schemaStatus(client)
+    const appliedCount = status.has_ledger ? await validateReceipts(client, migrations) : 0
+    validateSchema(status, appliedCount)
+    const pending = migrations.slice(appliedCount)
 
-    const applied = status.has_ledger
-      ? (await client.query(`SELECT sha256 FROM ${ledger} WHERE migration_id = $1`, [migration.id])).rows[0]
-      : undefined
-    if (applied) {
-      if (applied.sha256 !== migration.checksum) {
-        throw new StagingMigrationError('La migrazione è già registrata con un checksum diverso.')
-      }
-      if (!status.installed || !status.workspace_table) {
-        throw new StagingMigrationError('Lo schema registrato nella migrazione non è presente per intero.')
-      }
+    if (action === 'check' || !pending.length) {
       await checkedCommit(client)
-      return { status: 'applied', changed: false }
-    }
-    if (status.installed) {
-      throw new StagingMigrationError('Lo schema Myllo esiste già senza la ricevuta della migrazione.')
-    }
-    if (action === 'check') {
-      await checkedCommit(client)
-      return { status: 'pending', changed: false }
+      return { status: pending.length ? 'pending' : 'applied', changed: false }
     }
 
-    await client.query('CREATE SCHEMA IF NOT EXISTS myllo_migrations')
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS ${ledger} (
-        migration_id text PRIMARY KEY,
-        sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
-        applied_at timestamp with time zone NOT NULL DEFAULT pg_catalog.clock_timestamp()
-      )
-    `)
-    await client.query(migration.sql)
-    const installed = await schemaStatus(client)
-    if (!installed.installed || !installed.workspace_table || !installed.has_ledger) {
-      throw new StagingMigrationError('La migrazione non ha prodotto lo schema e il registro previsti.')
+    if (!status.has_ledger) {
+      await client.query('CREATE SCHEMA IF NOT EXISTS myllo_migrations')
+      await client.query(`
+        CREATE TABLE ${ledger} (
+          migration_id text PRIMARY KEY,
+          sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+          applied_at timestamp with time zone NOT NULL DEFAULT pg_catalog.clock_timestamp()
+        )
+      `)
     }
-    await client.query(`INSERT INTO ${ledger} (migration_id, sha256) VALUES ($1, $2)`, [migration.id, migration.checksum])
+    for (const [index, migration] of pending.entries()) {
+      // Migration 001 sets its own search path. Do not pass it on to later files.
+      await client.query('SET LOCAL search_path TO pg_catalog, pg_temp')
+      await client.query(migration.sql)
+      validateSchema(await schemaStatus(client), appliedCount + index + 1)
+      await client.query(`INSERT INTO ${ledger} (migration_id, sha256) VALUES ($1, $2)`, [migration.id, migration.checksum])
+    }
+    if (await validateReceipts(client, migrations) !== migrations.length) {
+      throw new StagingMigrationError('Il registro finale delle migrazioni è incompleto.')
+    }
     await checkedCommit(client)
     return { status: 'applied', changed: true }
   } catch (error) {
@@ -244,16 +313,18 @@ async function main(args) {
     throw new StagingMigrationError('Usa esattamente una delle opzioni: --check oppure --apply.')
   }
   const config = readStagingConfig(process.env)
-  const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(migrationPath))
-  const migration = prepareMigration(source)
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  const migrations = await Promise.all(migrationFiles.map(async ({ id, path }) => (
+    prepareMigration(decoder.decode(await readFile(path)), id)
+  )))
   const { Client } = await import('pg')
   const client = new Client(config.connection)
   try {
     await client.connect()
-    const result = await runStagingMigration(client, { action: args[0].slice(2), config, migration })
-    if (result.changed) console.log('Migrazione applicata al database di staging.')
-    else if (result.status === 'applied') console.log('Migrazione già applicata. Checksum verificato.')
-    else console.log('Migrazione pronta da applicare.')
+    const result = await runStagingMigration(client, { action: args[0].slice(2), config, migrations })
+    if (result.changed) console.log('Migrazioni applicate al database di staging.')
+    else if (result.status === 'applied') console.log('Migrazioni già applicate. Checksum verificati.')
+    else console.log('Sono disponibili migrazioni da applicare.')
   } finally {
     await client.end().catch(() => undefined)
   }

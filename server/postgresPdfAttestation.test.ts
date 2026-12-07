@@ -28,9 +28,19 @@ test('PostgreSQL registra il replay una sola volta e rifiuta prove di una revisi
   const digests = pdfProjectionDigests(snapshot, '3')
   const db = await PGlite.create()
   try {
-    for (const migration of ['reference.sql', '002-pdf-attestation.sql']) {
-      await db.exec(await readFile(new URL(`./schema/${migration}`, import.meta.url), 'utf8'))
-    }
+    await db.exec(await readFile(new URL('./schema/reference.sql', import.meta.url), 'utf8'))
+    const migration = await readFile(new URL('./schema/002-pdf-attestation.sql', import.meta.url), 'utf8')
+    await db.exec(`
+      create role fixture_general_service nosuperuser nobypassrls;
+      grant usage on schema myllo_v1 to fixture_general_service;
+      alter default privileges in schema myllo_v1 grant execute on functions to fixture_general_service;
+    `)
+    await assert.rejects(db.exec(migration), /Unexpected default privilege/)
+    await db.exec(`
+      rollback;
+      alter default privileges in schema myllo_v1 revoke execute on functions from fixture_general_service;
+    `)
+    await db.exec(migration)
     await db.query('insert into myllo_v1.workspace (id, recovery_epoch) values ($1,$2)', [scope.workspaceId, scope.recoveryEpoch])
     await db.query("insert into myllo_v1.domain_record (workspace_id, entity, id, version, data) values ($1,'job',$2,1,'{}')", [scope.workspaceId, job])
     await db.query(`
@@ -49,29 +59,18 @@ test('PostgreSQL registra il replay una sola volta e rifiuta prove di una revisi
     `, [scope.workspaceId, scope.quoteId, scope.revisionId, document, sha256, bytes.length, String(issuedPdfRendererVersion),
       digests.snapshotSha256, digests.renderRequestSha256, digests.mediaSetSha256, JSON.stringify(snapshot)])
 
-    await db.exec(`
-      create role fixture_pdf_locker nologin nosuperuser nobypassrls;
-      grant usage, create on schema myllo_v1 to fixture_pdf_locker;
-      grant select, update(created_at) on myllo_v1.workspace to fixture_pdf_locker;
-      grant select, update(id) on myllo_v1.domain_record, myllo_v1.quote_revision, myllo_v1.artifact
-        to fixture_pdf_locker;
-      alter function myllo_v1.lock_pdf_revision_for_attestation(uuid, uuid, uuid, uuid, integer)
-        owner to fixture_pdf_locker;
-      alter function myllo_v1.record_pdf_attestation(jsonb) owner to fixture_pdf_locker;
-      revoke create on schema myllo_v1 from fixture_pdf_locker;
-      grant insert, select on myllo_v1.publication_attestation to fixture_pdf_locker;
-
-      create role fixture_pdf_verifier nosuperuser nobypassrls;
-      create role fixture_general_service nosuperuser nobypassrls;
-      grant usage on schema myllo_v1 to fixture_pdf_verifier, fixture_general_service;
-      grant execute on function myllo_v1.lock_pdf_revision_for_attestation(uuid, uuid, uuid, uuid, integer)
-        to fixture_pdf_verifier;
-      grant execute on function myllo_v1.record_pdf_attestation(jsonb) to fixture_pdf_verifier;
-    `)
     const tx: RunTransaction = work => db.transaction(async connection => {
-      await connection.exec('set local role fixture_pdf_verifier')
+      await connection.exec('set local role myllo_pdf_verifier')
       return work(connection)
     })
+    const roles = await db.query(
+      "select rolname from pg_roles where rolname in ('myllo_pdf_locker','myllo_pdf_verifier') and not (rolcanlogin or rolbypassrls or rolsuper) order by rolname",
+    )
+    assert.deepEqual(roles.rows, [{ rolname: 'myllo_pdf_locker' }, { rolname: 'myllo_pdf_verifier' }])
+    const hasTemporaryGrant = await db.query(
+      "select exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.roleid where r.rolname = 'myllo_pdf_locker' and m.set_option) as enabled",
+    )
+    assert.deepEqual(hasTemporaryGrant.rows, [{ enabled: false }])
     await assert.rejects(tx(connection => connection.query('select recovery_epoch from myllo_v1.workspace')), { code: '42501' })
     await assert.rejects(tx(connection => connection.query('select 1 from myllo_v1.publication_attestation')), { code: '42501' })
     assert.deepEqual((await tx(connection => connection.query(

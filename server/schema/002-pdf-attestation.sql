@@ -1,11 +1,27 @@
 -- Additive SQL for the publication verifier. Keep the 001 reference unchanged.
--- Before granting EXECUTE, transfer ownership to the dedicated NOLOGIN,
--- NOSUPERUSER, NOBYPASSRLS lock role provisioned by the database operator.
--- That role needs SELECT and a column-level UPDATE grant to take row locks.
--- Use workspace.created_at and id on domain_record, quote_revision and artifact.
--- The verifier login has no membership in the lock role and cannot touch the tables directly.
--- The lock role also needs SELECT and INSERT on publication_attestation.
+-- Roles are capability-only. A later provision step can grant the verifier
+-- capability to a dedicated login. Fail closed if either role already exists.
 BEGIN;
+
+CREATE ROLE myllo_pdf_locker NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE myllo_pdf_verifier NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT myllo_pdf_locker TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
+
+GRANT USAGE, CREATE ON SCHEMA myllo_v1 TO myllo_pdf_locker;
+GRANT SELECT (id, recovery_epoch), UPDATE (created_at) ON myllo_v1.workspace TO myllo_pdf_locker;
+GRANT SELECT (workspace_id, entity, id, deleted_at), UPDATE (id)
+    ON myllo_v1.domain_record TO myllo_pdf_locker;
+GRANT SELECT (workspace_id, quote_id, id, document_id, document_kind, sealed_version, document_sha256,
+    document_bytes, origin, renderer_version, calculation_version, snapshot, snapshot_sha256,
+    render_request_sha256, media_set_sha256), UPDATE (id)
+    ON myllo_v1.quote_revision TO myllo_pdf_locker;
+GRANT SELECT (workspace_id, id, kind, sealed_key, sealed_version, sha256, byte_count, state), UPDATE (id)
+    ON myllo_v1.artifact TO myllo_pdf_locker;
+GRANT SELECT (workspace_id, quote_id, revision_id, sealed_version, renderer_version,
+    snapshot_sha256, pdf_sha256, render_request_sha256, media_set_sha256),
+    INSERT (workspace_id, quote_id, revision_id, sealed_version, renderer_version,
+    snapshot_sha256, pdf_sha256, render_request_sha256, media_set_sha256)
+    ON myllo_v1.publication_attestation TO myllo_pdf_locker;
 
 CREATE FUNCTION myllo_v1.lock_pdf_revision_for_attestation(
     p_workspace_id uuid, p_quote_id uuid, p_revision_id uuid, p_recovery_epoch uuid, p_renderer_version integer
@@ -87,5 +103,33 @@ $$;
 
 REVOKE ALL ON FUNCTION myllo_v1.lock_pdf_revision_for_attestation(uuid, uuid, uuid, uuid, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION myllo_v1.record_pdf_attestation(jsonb) FROM PUBLIC;
+
+-- Named grants from altered default privileges would bypass worker isolation.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_proc p
+        CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) acl
+        WHERE p.oid IN (
+            'myllo_v1.lock_pdf_revision_for_attestation(uuid,uuid,uuid,uuid,integer)'::regprocedure,
+            'myllo_v1.record_pdf_attestation(jsonb)'::regprocedure
+        )
+        AND acl.grantee <> p.proowner
+    ) THEN
+        RAISE EXCEPTION 'Unexpected default privilege on a Myllo PDF verifier function';
+    END IF;
+END
+$$;
+
+GRANT USAGE ON SCHEMA myllo_v1 TO myllo_pdf_verifier;
+GRANT EXECUTE ON FUNCTION myllo_v1.lock_pdf_revision_for_attestation(uuid, uuid, uuid, uuid, integer),
+    myllo_v1.record_pdf_attestation(jsonb) TO myllo_pdf_verifier;
+
+ALTER FUNCTION myllo_v1.lock_pdf_revision_for_attestation(uuid, uuid, uuid, uuid, integer)
+    OWNER TO myllo_pdf_locker;
+ALTER FUNCTION myllo_v1.record_pdf_attestation(jsonb) OWNER TO myllo_pdf_locker;
+REVOKE CREATE ON SCHEMA myllo_v1 FROM myllo_pdf_locker;
+REVOKE SET OPTION FOR myllo_pdf_locker FROM CURRENT_USER;
 
 COMMIT;
