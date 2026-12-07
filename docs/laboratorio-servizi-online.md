@@ -51,6 +51,16 @@ Il limite condiviso usa l’orologio di PostgreSQL dopo il lock e conserva al ma
 
 Prima di esporre il gestore su Vercel servono il verificatore reale della sessione e uno store qualificato. Sullo store va provato che la firma vincoli metodo, chiave, durata e intestazioni e che il sigillo verifichi i limiti sui byte effettivi. Prima di attivare il sync, la scrittura del feed deve richiedere una ricevuta sync effettivamente commessa, con un test che rifiuti i marker di upload.
 
+## Sessioni del titolare
+
+Neon Managed Better Auth è attivo sul branch dedicato di staging a Francoforte. `server/neonSession.ts` verifica il bearer per una sola origine Auth configurata. Richiede firma EdDSA, issuer e audience del branch, `sub`, emissione e scadenza, con durata massima di 15 minuti. Il resolver prende in ingresso la coppia verificata `(iss, sub)`. I riferimenti al workspace che arrivano dal client o dai claim del provider sono esclusi dalla decisione di autorizzazione. [JWT Neon](https://neon.com/docs/auth/guides/plugins/jwt)
+
+La prova diretta su Neon ha completato registrazione, login e logout di un solo account sintetico. Il codice ha verificato il JWT emesso dal provider con il JWKS reale. Il lookup del workspace era una fixture. La sessione cookie del provider è risultata chiusa dopo il logout.
+
+Per il web resta da collaudare la sessione con cookie `HttpOnly` sulla stessa origine dell’app Vite. Per Android, `@capgo/capacitor-neon` 8.1.2 è un candidato compatibile con Capacitor 8. Può usare Neon Auth senza Data API. La versione esaminata usa `SharedPreferences` private per il token di sessione e continua il logout locale quando quello remoto fallisce. Servono un percorso di credenziali protetto con Keystore e prove su dispositivo di refresh, logout e recupero. Un JWT già emesso può restare utilizzabile fino alla scadenza. [Guida Android](https://neon.com/guides/capgo-capacitor-neon) · [Sorgente del pacchetto esaminato](https://registry.npmjs.org/@capgo/capacitor-neon/-/capacitor-neon-8.1.2.tgz)
+
+La versione originaria usa Supabase Auth. L’attivazione sullo staging è una prova separata. In presenza di account effettivi, la continuità con Supabase resta un’opzione. Un eventuale passaggio richiede una mappatura verificata e un nuovo accesso degli utenti che usano password. Prima del pilot restano lookup PostgreSQL autorizzato, flussi Web e Android, recupero account e cambio account con modifiche pendenti. [Migrazione Supabase](https://neon.com/docs/auth/migrate/from-supabase)
+
 ## Staging UE
 
 Lo staging usa il progetto Neon Free `myllo-v2-staging` a Francoforte (`aws-eu-central-1`), la branch `staging` e il database `myllo_staging`. Il progetto Vercel `myllo-v2-staging` usa `fra1` per la funzione Node e protegge le preview con accesso Vercel. Il registro di staging contiene le migrazioni dalla 001 alla 005. La 005 abilita il limite condiviso per le richieste PDF. La 003 aggiunge la prenotazione dei PDF ordinari. La 004 registra le chiavi di retry e permette al ruolo `myllo_pdf_sealer` di eseguire la funzione senza accedere direttamente alla tabella. Il pilot usa dati sintetici.

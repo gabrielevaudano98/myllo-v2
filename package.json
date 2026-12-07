@@ -23,6 +23,7 @@
     "@vercel/functions": "3.12.1",
     "canonicalize": "5.1.0",
     "idb": "^8.0.3",
+    "jose": "6.3.0",
     "jspdf": "4.2.1",
     "pg": "8.23.1",
     "react": "^19.2.0",
