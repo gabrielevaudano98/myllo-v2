@@ -10,6 +10,7 @@ const migrationFiles = [
   { id: '003-pdf-upload-reservations', path: new URL('../server/schema/003-pdf-upload-reservations.sql', import.meta.url) },
   { id: '004-pdf-upload-claims', path: new URL('../server/schema/004-pdf-upload-claims.sql', import.meta.url) },
   { id: '005-pdf-upload-rate-limits', path: new URL('../server/schema/005-pdf-upload-rate-limits.sql', import.meta.url) },
+  { id: '006-owner-workspace-lookup', path: new URL('../server/schema/006-owner-workspace-lookup.sql', import.meta.url) },
 ]
 const ledger = 'myllo_migrations.schema_migration'
 const lockKey = [1_298_604_367, 1_397_142_855]
@@ -184,7 +185,9 @@ async function schemaStatus(client) {
           ('upload_claim', 'claim_pdf_upload_operation',
            'myllo_v1.claim_pdf_upload_operation(uuid,uuid,uuid,text,text)', 'myllo_pdf_claim_owner', 'myllo_pdf_sealer', true),
           ('upload_quota', 'consume_pdf_upload_quota',
-           'myllo_v1.consume_pdf_upload_quota(uuid,uuid,text)', 'myllo_pdf_limit_owner', 'myllo_pdf_sealer', true)
+           'myllo_v1.consume_pdf_upload_quota(uuid,uuid,text)', 'myllo_pdf_limit_owner', 'myllo_pdf_sealer', true),
+          ('owner_lookup', 'owner_workspace_for_identity',
+           'myllo_v1.owner_workspace_for_identity(text,text,uuid)', 'myllo_owner_lookup_owner', 'myllo_owner_session', true)
     ), function_status AS (
         SELECT e.family, count(*)::integer AS present,
                (count(*) FILTER (WHERE p.oid = pg_catalog.to_regprocedure(e.signature)
@@ -193,6 +196,7 @@ async function schemaStatus(client) {
                  AND NOT pg_catalog.pg_has_role(caller.oid, owner.oid, 'MEMBER')
                  AND p.prosecdef AND (NOT e.must_be_volatile OR p.provolatile = 'v')
                  AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig)
+                 AND (e.family <> 'owner_lookup' OR pg_catalog.cardinality(p.proconfig) = 1)
                  AND pg_catalog.has_schema_privilege(caller.oid, p.pronamespace, 'USAGE')
                  AND pg_catalog.has_function_privilege(caller.oid, p.oid, 'EXECUTE')
                  AND NOT EXISTS (
@@ -225,6 +229,10 @@ async function schemaStatus(client) {
     ), quota_table AS (
         SELECT c.oid, c.relkind, c.relrowsecurity, c.relforcerowsecurity
         FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass('myllo_v1.pdf_upload_quota')
+    ), owner_lookup_policy AS (
+        SELECT p.oid, p.polrelid, p.polpermissive, p.polcmd, p.polroles, p.polqual, c.relrowsecurity, c.relforcerowsecurity
+        FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+        WHERE p.polrelid = pg_catalog.to_regclass('myllo_v1.workspace_member') AND p.polname = 'myllo_owner_lookup_member_read'
     )
     SELECT pg_catalog.to_regnamespace('myllo_v1') IS NOT NULL AS schema_present,
            (SELECT count(*)::integer FROM pg_catalog.pg_class c WHERE c.relkind = 'r' AND c.oid IN (
@@ -274,6 +282,27 @@ async function schemaStatus(client) {
                  AND $predicate$((workspace_id)::text = current_setting('app.workspace_id'::text, true))$predicate$
                      = ALL (ARRAY[pg_catalog.pg_get_expr(p.polqual, p.polrelid), pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid)])
            ) AS quota_policy_ready,
+           coalesce((SELECT present FROM function_status WHERE family = 'owner_lookup'), 0) AS owner_lookup_functions,
+           coalesce((SELECT ready FROM function_status WHERE family = 'owner_lookup'), 0) AS owner_lookup_ready_functions,
+           EXISTS (SELECT 1 FROM owner_lookup_policy) AS owner_lookup_policy_present,
+           EXISTS (
+               SELECT 1 FROM owner_lookup_policy p JOIN pg_catalog.pg_roles r ON r.rolname = 'myllo_owner_lookup_owner'
+               WHERE p.polpermissive AND p.polcmd = 'r' AND p.polroles = ARRAY[r.oid]
+                 AND p.relrowsecurity AND p.relforcerowsecurity
+                 AND pg_catalog.pg_get_expr(p.polqual, p.polrelid)
+                     = $predicate$(((principal_id)::text = current_setting('app.owner_principal_id'::text, true)) AND (role = 'owner'::text) AND (revoked_at IS NULL))$predicate$
+                 AND NOT EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_policy extra
+                     WHERE extra.polrelid = p.polrelid AND extra.oid <> p.oid
+                       AND extra.polpermissive AND extra.polcmd IN ('*', 'r')
+                       AND (0 = ANY(extra.polroles) OR EXISTS (
+                           SELECT 1 FROM pg_catalog.pg_roles applicable
+                           WHERE applicable.oid = ANY(extra.polroles) AND pg_catalog.pg_has_role(r.oid, applicable.oid, 'USAGE')
+                       ))
+                       AND (extra.polname <> 'workspace_scope' OR pg_catalog.pg_get_expr(extra.polqual, extra.polrelid)
+                           IS DISTINCT FROM $predicate$((workspace_id)::text = current_setting('app.workspace_id'::text, true))$predicate$)
+                 )
+           ) AS owner_lookup_policy_ready,
            EXISTS (SELECT 1 FROM upload_epoch) AS upload_epoch_present,
            EXISTS (SELECT 1 FROM upload_epoch WHERE atttypid = pg_catalog.to_regtype('pg_catalog.uuid')) AS upload_epoch_uuid,
            EXISTS (
@@ -326,6 +355,13 @@ function validateSchema(status, appliedCount) {
   }
   if (appliedCount < 5 && (status.quota_table_present || status.quota_functions !== 0)) {
     throw new StagingMigrationError('Esistono oggetti per i limiti di caricamento PDF senza la ricevuta della migrazione 005.')
+  }
+  if (appliedCount >= 6 && (!status.owner_lookup_policy_ready
+    || status.owner_lookup_functions !== 1 || status.owner_lookup_ready_functions !== 1)) {
+    throw new StagingMigrationError('La funzione o i permessi registrati nella migrazione 006 non sono integri.')
+  }
+  if (appliedCount < 6 && (status.owner_lookup_policy_present || status.owner_lookup_functions !== 0)) {
+    throw new StagingMigrationError('Esistono oggetti per il lookup del workspace senza la ricevuta della migrazione 006.')
   }
 }
 
