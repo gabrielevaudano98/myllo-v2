@@ -8,6 +8,7 @@ const migrationFiles = [
   // Migration 002 uses role membership options available since PostgreSQL 16.
   { id: '002-pdf-attestation', path: new URL('../server/schema/002-pdf-attestation.sql', import.meta.url) },
   { id: '003-pdf-upload-reservations', path: new URL('../server/schema/003-pdf-upload-reservations.sql', import.meta.url) },
+  { id: '004-pdf-upload-claims', path: new URL('../server/schema/004-pdf-upload-claims.sql', import.meta.url) },
 ]
 const ledger = 'myllo_migrations.schema_migration'
 const lockKey = [1_298_604_367, 1_397_142_855]
@@ -178,7 +179,9 @@ async function schemaStatus(client) {
           ('upload', 'load_pdf_upload',
            'myllo_v1.load_pdf_upload(uuid,uuid,uuid)', 'myllo_pdf_seal_owner', 'myllo_pdf_sealer', false),
           ('upload', 'confirm_pdf_upload',
-           'myllo_v1.confirm_pdf_upload(jsonb,jsonb)', 'myllo_pdf_seal_owner', 'myllo_pdf_sealer', true)
+           'myllo_v1.confirm_pdf_upload(jsonb,jsonb)', 'myllo_pdf_seal_owner', 'myllo_pdf_sealer', true),
+          ('upload_claim', 'claim_pdf_upload_operation',
+           'myllo_v1.claim_pdf_upload_operation(uuid,uuid,uuid,text,text)', 'myllo_pdf_claim_owner', 'myllo_pdf_sealer', true)
     ), function_status AS (
         SELECT e.family, count(*)::integer AS present,
                (count(*) FILTER (WHERE p.oid = pg_catalog.to_regprocedure(e.signature)
@@ -212,6 +215,10 @@ async function schemaStatus(client) {
         SELECT a.atttypid FROM pg_catalog.pg_attribute a
         WHERE a.attrelid = pg_catalog.to_regclass('myllo_v1.artifact')
           AND a.attname = 'reservation_recovery_epoch' AND a.attnum > 0 AND NOT a.attisdropped
+    ), claim_policy AS (
+        SELECT p.polrelid, p.polpermissive, p.polcmd, p.polroles, p.polqual, p.polwithcheck, c.relrowsecurity, c.relforcerowsecurity
+        FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+        WHERE p.polrelid = pg_catalog.to_regclass('myllo_v1.command_receipt') AND p.polname = 'pdf_upload_claim_scope'
     )
     SELECT pg_catalog.to_regnamespace('myllo_v1') IS NOT NULL AS schema_present,
            (SELECT count(*)::integer FROM pg_catalog.pg_class c WHERE c.relkind = 'r' AND c.oid IN (
@@ -225,6 +232,16 @@ async function schemaStatus(client) {
            coalesce((SELECT ready FROM function_status WHERE family = 'attestation'), 0) AS pdf_ready_functions,
            coalesce((SELECT present FROM function_status WHERE family = 'upload'), 0) AS upload_functions,
            coalesce((SELECT ready FROM function_status WHERE family = 'upload'), 0) AS upload_ready_functions,
+           coalesce((SELECT present FROM function_status WHERE family = 'upload_claim'), 0) AS claim_functions,
+           coalesce((SELECT ready FROM function_status WHERE family = 'upload_claim'), 0) AS claim_ready_functions,
+           EXISTS (SELECT 1 FROM claim_policy) AS claim_policy_present,
+           EXISTS (
+               SELECT 1 FROM claim_policy p JOIN pg_catalog.pg_roles r ON r.rolname = 'myllo_pdf_claim_owner'
+               WHERE NOT p.polpermissive AND p.polcmd = '*' AND p.polroles = ARRAY[r.oid]
+                 AND p.relrowsecurity AND p.relforcerowsecurity
+                 AND $predicate$(operation_family = ANY (ARRAY['pdf_upload_reserve'::text, 'pdf_upload_complete'::text]))$predicate$
+                     = ALL (ARRAY[pg_catalog.pg_get_expr(p.polqual, p.polrelid), pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid)])
+           ) AS claim_policy_ready,
            EXISTS (SELECT 1 FROM upload_epoch) AS upload_epoch_present,
            EXISTS (SELECT 1 FROM upload_epoch WHERE atttypid = pg_catalog.to_regtype('pg_catalog.uuid')) AS upload_epoch_uuid,
            EXISTS (
@@ -264,6 +281,12 @@ function validateSchema(status, appliedCount) {
   }
   if (appliedCount < 3 && (status.upload_epoch_present || status.upload_functions !== 0)) {
     throw new StagingMigrationError('Esistono oggetti per il caricamento PDF senza la ricevuta della migrazione 003.')
+  }
+  if (appliedCount >= 4 && (!status.claim_policy_ready || status.claim_functions !== 1 || status.claim_ready_functions !== 1)) {
+    throw new StagingMigrationError('La funzione o i permessi registrati nella migrazione 004 non sono integri.')
+  }
+  if (appliedCount < 4 && (status.claim_policy_present || status.claim_functions !== 0)) {
+    throw new StagingMigrationError('Esistono oggetti per le richieste di caricamento PDF senza la ricevuta della migrazione 004.')
   }
 }
 
