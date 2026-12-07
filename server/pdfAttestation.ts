@@ -12,7 +12,7 @@ type RevisionScope = Readonly<{
   recoveryEpoch: string
 }>
 
-type SealedPdfIdentity = Readonly<{
+export type SealedPdfIdentity = Readonly<{
   workspaceId: string
   documentId: string
   key: string

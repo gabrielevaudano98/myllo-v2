@@ -27,6 +27,18 @@ Il repository PostgreSQL usa due funzioni della migrazione additiva `002-pdf-att
 
 La migrazione 002 è applicata su Neon staging. Le funzioni appartengono al ruolo `myllo_pdf_locker` e il ruolo `myllo_pdf_verifier` può eseguirle senza accesso diretto alle tabelle. Entrambi sono `NOLOGIN`. L’attivazione del servizio richiederà assegnare la capacità di verifica a un login dedicato. Per il pilot restano lo storage reale con lettura vincolata alla versione, il collaudo sul provider durante ripristino e rotazione dell’epoca, la parità browser–server e il supporto per foto e note cliente.
 
+## Sigillo e scelta dello storage
+
+Il servizio di sigillo verifica tipo, dimensione (fino a 20 MB) e SHA-256 dei byte ricevuti nello staging privato. Scrive gli stessi byte a una chiave dedicata e rilegge l’identità sigillata prima di confermare l’artefatto. Un retry può recuperare un sigillo già scritto anche dopo la perdita dell’upload temporaneo. Il repository dovrà memorizzare l’epoca originale della prenotazione e confrontarla con l’epoca corrente nello stesso commit. Il sigillo è un prerequisito dell’attestazione e il limite di pubblicazione resta 4 MB.
+
+| Opzione | Esito per il pilot |
+| --- | --- |
+| Neon Object Storage | Francoforte e 5 GB per progetto sul piano Free. La compatibilità S3 restituisce `VersionId: null` e applica solo parzialmente Object Lock. Il ripristino point-in-time di Postgres lascia gli oggetti invariati. [Compatibilità S3](https://neon.com/docs/storage/s3-compatibility) · [Storage](https://neon.com/docs/storage/overview) · [Ripristino](https://neon.com/docs/postgres/backup-restore/branch-restore#overwrite-not-a-merge) |
+| Vercel Blob | Lo store privato supporta il rifiuto delle collisioni per impostazione predefinita. Il servizio permette comunque la sovrascrittura e conserva la versione corrente. La gratuità documentata di Hobby si applica ai progetti personali o non commerciali entro le quote. [Migrazione e versioni](https://vercel.com/kb/guide/migrate-from-backblaze-b2-to-vercel-blob) · [Prezzi](https://vercel.com/docs/vercel-blob/usage-and-pricing) · [Termini](https://vercel.com/legal/terms) |
+| Cloudflare R2 | Candidato per chiavi a scrittura unica, con giurisdizione UE e bucket lock contro sovrascrittura e cancellazione. Il piano Standard include 10 GB-mese gratuiti, con fatturazione oltre le quote. Un eventuale collaudo dovrà verificare i permessi del runtime, la durata del lock, i costi e il ripristino da una copia indipendente in UE. [Residenza](https://developers.cloudflare.com/r2/reference/data-location/#jurisdictional-restrictions) · [Bucket lock](https://developers.cloudflare.com/r2/buckets/bucket-locks/) · [Prezzi](https://developers.cloudflare.com/r2/pricing/) |
+
+Le prove usano uno storage simulato e coprono upload incompleti, hash discrepanti, retry e doppia conferma, copia assente durante il recupero, epoca superata e sovrascrittura tardiva dello staging. La configurazione dello storage rimane in attesa di qualificazione.
+
 ## Staging UE
 
 Lo staging usa il progetto Neon Free `myllo-v2-staging` a Francoforte (`aws-eu-central-1`), la branch `staging` e il database `myllo_staging`. Il progetto Vercel `myllo-v2-staging` usa `fra1` per la funzione Node e protegge le preview con accesso Vercel. Il registro di staging contiene le migrazioni 001 e 002. Il pilot usa dati sintetici.
