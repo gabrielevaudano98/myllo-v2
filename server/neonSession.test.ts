@@ -59,6 +59,10 @@ test('rifiuta firma o claim non validi prima di interrogare il workspace', async
   const { options, sign, resolutions } = await fixture()
   const verifier = neonSessionVerifier(options)
   const foreign = await generateKeyPair('EdDSA', { crv: 'Ed25519' })
+  const [, payload, signature] = (await sign()).split('.')
+  const extension = Buffer.from(JSON.stringify({
+    alg: 'EdDSA', kid: 'sample', crit: ['unsupported'], unsupported: true,
+  })).toString('base64url')
   for (const token of [
     await sign({ iss: 'https://other.example' }),
     await sign({ aud: authBaseUrl }),
@@ -70,6 +74,8 @@ test('rifiuta firma o claim non validi prima di interrogare il workspace', async
     await sign({ banned: true }),
     await sign({ role: 'anonymous' }),
     await sign({}, foreign.privateKey),
+    [extension, payload, signature].join('.'),
+    'a.b.c',
     'invalid',
   ]) assert.equal(await verifier(request(token)), null)
   assert.equal(await verifier(request()), null)

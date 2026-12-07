@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, customFetch, errors, jwtVerify, type JWTPayload } from 'jose'
+import { createRemoteJWKSet, customFetch, decodeProtectedHeader, errors, jwtVerify, type JWTPayload } from 'jose'
 import { uuid, WorkspaceError, type SessionVerifier } from './workspace.ts'
 
 type ProviderIdentity = Readonly<{ issuer: string; subject: string }>
@@ -43,6 +43,13 @@ export function neonSessionVerifier(options: NeonSessionOptions): SessionVerifie
     if (!header || header.length > maxAuthorizationLength) return null
     const token = bearer.exec(header)?.[1]
     if (!token) return null
+
+    try {
+      // Managed Better Auth uses no critical JWT extensions.
+      if (decodeProtectedHeader(token).crit !== undefined) return null
+    } catch {
+      return null
+    }
 
     const verificationAt = clock()
     let payload: JWTPayload
