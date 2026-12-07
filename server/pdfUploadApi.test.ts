@@ -122,6 +122,7 @@ test('richiede origine controllata con cookie e accetta bearer Android senza ori
   assert.equal((await api(request(begin, body, id(4), { origin: 'https://other.example' }))).status, 403)
   assert.equal((await api(request(begin, body, id(4), { origin: null }))).status, 403)
   assert.equal((await api(request(begin, body, id(4), { origin: null, authorization: 'Bearer invalid' }))).status, 401)
+  assert.equal((await api(request(begin, body, id(4), { origin: null, cookie: null }))).status, 401)
   assert.deepEqual(calls, [])
   assert.equal((await api(request(begin, body, id(4), { origin: null, authorization: 'Bearer android' }))).status, 201)
 })
@@ -148,12 +149,48 @@ test('il limite e la destinazione autorizzata falliscono senza esporre credenzia
   assert.equal(limited.status, 429)
   assert.equal(limited.headers.get('retry-after'), '11')
   assert.deepEqual(calls, [])
-  for (const signed of [
+  const responses: Awaited<ReturnType<PdfUploadApiDependencies['signStagingPut']>>[] = [
     { uploadUrl: 'https://other.example/?signature=secret', requiredHeaders: { 'content-type': 'application/pdf' } },
     { uploadUrl: `${storage}/?signature=secret`, requiredHeaders: { 'content-type': 'application/pdf', authorization: 'secret' } },
-  ]) {
+  ]
+  for (const signed of responses) {
     const unavailable = await pdfUploadApi({ ...dependencies, signStagingPut: async () => signed })(request(begin, body))
     assert.equal(unavailable.status, 503)
     assert.doesNotMatch(await unavailable.text(), /secret/)
   }
+})
+
+
+test('ricontrolla proprietà ed epoca prima di restituire un URL o lo stato dopo lo storage', async () => {
+  const beginning = fixture()
+  const changed = await pdfUploadApi({
+    ...beginning.dependencies,
+    signStagingPut: async input => {
+      beginning.changeEpoch()
+      return beginning.dependencies.signStagingPut(input)
+    },
+  })(request(begin, { origin, document: metadata }))
+  assert.equal(changed.status, 410)
+  assert.doesNotMatch(await changed.text(), /signature|temporary/)
+
+  const revoked = fixture()
+  let owner = true
+  const refused = await pdfUploadApi({
+    ...revoked.dependencies,
+    findOwnedWorkspace: async session => owner ? revoked.dependencies.findOwnedWorkspace(session) : null,
+    signStagingPut: async input => {
+      owner = false
+      return revoked.dependencies.signStagingPut(input)
+    },
+  })(request(begin, { origin, document: metadata }))
+  assert.equal(refused.status, 403)
+
+  const completing = fixture()
+  const api = pdfUploadApi(completing.dependencies)
+  assert.equal((await api(request(begin, { origin, document: metadata }))).status, 201)
+  completing.dependencies.repository.ports.readStagedPdf = async () => {
+    completing.changeEpoch()
+    return null
+  }
+  assert.equal((await api(request(complete, { origin }, id(5)))).status, 410)
 })

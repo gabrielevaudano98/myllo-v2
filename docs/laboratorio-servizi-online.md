@@ -41,11 +41,11 @@ Le prove usano uno storage simulato e coprono upload incompleti, hash discrepant
 
 ## API di caricamento PDF
 
-Il gestore Fetch in `server/pdfUploadApi.ts` implementa `POST /v1/documents` e `POST /v1/documents/{documentId}/complete` per l’origine `workspace`. Usa il workspace del titolare verificato e richiede `Idempotency-Key` e `X-Myllo-Recovery-Epoch`. Il cookie web richiede un’origine configurata e Android può usare un bearer senza intestazione `Origin`. I metadati JSON sono limitati a 2 KiB.
+Il gestore Fetch in `server/pdfUploadApi.ts` implementa `POST /v1/documents` e `POST /v1/documents/{documentId}/complete` per l’origine `workspace`. Usa il workspace del titolare verificato e richiede `Idempotency-Key` e `X-Myllo-Recovery-Epoch`. La topologia web prevista usa app e API sulla stessa origine, presente nell’elenco configurato. Android usa un bearer e può omettere l’intestazione `Origin`. I metadati JSON sono limitati a 2 KiB.
 
-La prenotazione firma un PUT privato della durata massima di cinque minuti, vincolato alla chiave di staging dell’epoca. Un retry della prenotazione già verificata restituisce `document_already_verified` e il client può leggere l’esito tramite completamento. Il completamento può passare da `awaiting_bytes` a `verified` con la stessa chiave HTTP dopo il PUT. La risposta di completamento contiene ID, SHA-256 e stato.
+La prenotazione firma un PUT privato della durata massima di cinque minuti, vincolato alla chiave di staging dell’epoca. Un retry della prenotazione già verificata restituisce `document_already_verified` e il client può leggere l’esito tramite completamento. Il completamento può passare da `awaiting_bytes` a `verified` con la stessa chiave HTTP dopo il PUT. La risposta di completamento contiene ID, SHA-256 e stato. Prima di restituire questi dati o l’URL, il gestore ricontrolla titolarità ed epoca dopo l’I/O.
 
-Il gestore è collaudato con dipendenze simulate. Prima di esporlo su Vercel servono il verificatore reale della sessione, il registro durevole delle chiavi di idempotenza, la limitazione condivisa delle richieste e uno store qualificato. Il registro deve legare workspace, epoca, azione e payload e tenere fuori gli URL firmati.
+Il gestore è collaudato con dipendenze simulate. Prima di esporlo su Vercel servono il verificatore reale della sessione, il registro durevole delle chiavi di idempotenza, la limitazione condivisa delle richieste e uno store qualificato. Sullo store va provato che la firma vincoli metodo, chiave, durata e intestazioni e che il sigillo verifichi i limiti sui byte effettivi. Il registro deve legare workspace, epoca, azione e payload e tenere fuori gli URL firmati.
 
 ## Staging UE
 

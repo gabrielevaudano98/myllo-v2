@@ -104,7 +104,10 @@ function authenticationRequest(request: Request, allowedOrigins: ReadonlySet<str
   if (origin === null) {
     // An origin-less request can use Android's bearer session, never a cookie session.
     const bearer = /^Bearer [^\s,]+$/i.test(authHeaders.get('authorization') ?? '')
-    if (authHeaders.has('cookie') && !bearer) return null
+    if (!bearer) {
+      if (authHeaders.has('cookie')) return null
+      throw new WorkspaceError(401)
+    }
     authHeaders.delete('cookie')
   } else if (!allowedOrigins.has(origin)) {
     return null
@@ -129,10 +132,12 @@ export function pdfUploadApi(dependencies: PdfUploadApiDependencies) {
       const idempotencyKey = request.headers.get('idempotency-key')
       if (!canonicalId(epoch) || !canonicalId(idempotencyKey)) return invalid()
       if (epoch !== workspace.recoveryEpoch) return stale()
-      const conflictOrStale = async () => {
+      const stillCurrent = async () => {
         const latest = await requireWorkspace(authRequest, verifySession, findOwnedWorkspace, clock())
-        return latest.recoveryEpoch === epoch ? conflict() : stale()
+        if (latest.workspaceId !== workspace.workspaceId) throw new WorkspaceError(403)
+        return latest.recoveryEpoch === epoch
       }
+      const conflictOrStale = async () => await stillCurrent() ? conflict() : stale()
 
       const delay = await dependencies.limit(workspace, begin ? 'reserve' : 'complete')
       if (delay !== null) {
@@ -178,9 +183,11 @@ export function pdfUploadApi(dependencies: PdfUploadApiDependencies) {
         const url = new URL(signed.uploadUrl)
         const required = new Headers(signed.requiredHeaders)
         if (url.protocol !== 'https:' || url.username || url.password || url.hash
-          || !dependencies.storageOrigins.has(url.origin) || clock() >= expiresAt
+          || !dependencies.storageOrigins.has(url.origin)
           || required.get('content-type') !== document.mediaType
           || [...required.keys()].some(key => !stagingHeaders.has(key))) return unavailable()
+        if (!await stillCurrent()) return stale()
+        if (clock() >= expiresAt) return unavailable()
         return Response.json({
           uploadUrl: signed.uploadUrl, requiredHeaders: Object.fromEntries(required),
           expiresAt: new Date(expiresAt).toISOString(), method: 'PUT',
@@ -192,6 +199,7 @@ export function pdfUploadApi(dependencies: PdfUploadApiDependencies) {
       if (result === 'unavailable') return unavailable()
       if (result === 'mismatch') return conflict()
       if (result === 'stale') return await conflictOrStale()
+      if (!await stillCurrent()) return stale()
       const state = result === 'sealed' ? 'verified' : 'awaiting_bytes'
       return Response.json({ id: documentId, sha256: reservation.sha256, state }, { headers })
     } catch (error) {
