@@ -23,7 +23,9 @@ Le nuove emissioni testuali usano il renderer 2 con gli stessi font Archivo nel 
 
 Il servizio interno lega il controllo a workspace, preventivo, revisione ed epoca di ripristino. Ricalcola i digest SHA-256 della proiezione, della richiesta di rendering e dell’elenco media canonicalizzati secondo RFC 8785. Questa versione usa la proiezione testuale con elenco media vuoto. La richiesta include `rendererVersion`, `calculationVersion`, `snapshot` e `media`.
 
-L’adattatore di storage dovrà leggere la versione esatta dell’oggetto sigillato. L’adattatore di persistenza dovrà ricontrollare atomicamente la revisione e lo stato dell’oggetto prima di registrare la prova, anche in caso di retry. Entrambi sono simulati nei test locali. Prima del pilot restano il collegamento ai provider, il ripristino, il collaudo browser–server e il supporto per foto e note cliente.
+Il repository PostgreSQL usa due funzioni della migrazione additiva `002-pdf-attestation.sql`. Dopo il replay, acquisisce lock sulle righe e ricontrolla insieme epoca, revisione, preventivo e stato del PDF. Registra una sola ricevuta a parità di prova. Il ruolo verificatore ha soltanto `EXECUTE` sulle due funzioni. Il proprietario delle funzioni è un ruolo `NOLOGIN` soggetto a RLS. I test PGlite esercitano questi permessi, la ripetizione della richiesta e i cambi intervenuti durante la lettura del file.
+
+La migrazione 002 è verificata in locale e resta da applicare a Neon con il ruolo dedicato. Il runner di staging applica attualmente la sola 001. Per il pilot restano lo storage reale con lettura vincolata alla versione, il collaudo con connessioni PostgreSQL concorrenti, il ripristino sul provider, la parità browser–server e il supporto per foto e note cliente.
 
 ## Staging UE
 
