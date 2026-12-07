@@ -22,7 +22,7 @@
     "@capacitor/share": "8.0.3",
     "@vercel/functions": "3.12.1",
     "idb": "^8.0.3",
-    "jspdf": "^4.2.1",
+    "jspdf": "4.2.1",
     "pg": "8.23.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

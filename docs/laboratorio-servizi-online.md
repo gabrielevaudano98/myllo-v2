@@ -17,6 +17,12 @@ npm run build
 | Accesso cliente | `publicCustomerApi.ts` rende consultabile e scaricabile il PDF attestato. Il test controlla impronta, scadenza, revoca durante la lettura, risposta neutra e intestazioni privacy. Per il laboratorio il token è casuale a 32 byte e il record ne conserva il digest. | Attestazione di servizio tramite confronto byte per byte, archivio immutabile e ponte di pubblicazione/revoca transazionale. Per recuperare lo stesso link dopo retry, usare derivazione con chiave versionata e separazione per ambiente secondo il contratto. |
 | Ambiente di verifica | PGlite permette di ripetere le fixture senza account, live data o costi di hosting. | Verificare backup UE, accessi extra UE, ripristino, redazione log, rate limit e costo completo prima del pilot. Obiettivi già concordati: €0 prima del lancio, massimo €30 al mese dopo. |
 
+## Verifica dell’originale PDF
+
+Le nuove emissioni testuali usano il renderer 2 con gli stessi font Archivo nel browser e sul server, una versione fissata di jsPDF e metadati deterministici. Il laboratorio legge la proiezione cliente già approvata, rigenera il PDF e confronta tutti i byte con quelli della copia sigillata. La prova copre fusi orari diversi, campi media sconosciuti, copie troncate e alterazioni a parità di lunghezza. Le emissioni precedenti restano leggibili e ripristinabili dai byte archiviati.
+
+Il verificatore è un componente interno. Per il pilot restano da integrare il sigillo sullo storage, i digest della proiezione, l’attestazione transazionale, il ripristino sul provider e le verifiche di parità browser–server. Foto e note cliente richiedono una proiezione supportata dal renderer.
+
 ## Staging UE
 
 Lo staging usa il progetto Neon Free `myllo-v2-staging` a Francoforte (`aws-eu-central-1`), la branch `staging` e il database `myllo_staging`. Il progetto Vercel `myllo-v2-staging` usa `fra1` per la funzione Node e protegge le preview con accesso Vercel. Lo schema iniziale è applicato al database di staging. Il pilot usa dati sintetici.

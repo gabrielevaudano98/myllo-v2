@@ -1,3 +1,4 @@
+import { isIssuedPdfSnapshot } from './issuedPdfSnapshot.ts'
 import { isCommercialState, type CommercialState } from './commercial.ts'
 import { isCatalogItem, type CatalogItem } from './catalog.ts'
 import { isCrmState, type CrmState } from './crm.ts'
@@ -127,25 +128,6 @@ function validDraft(value: unknown): value is Draft {
   return true
 }
 
-function validSnapshot(value: unknown) {
-  return object(value)
-    && keys(value, ['reference', 'title', 'client', 'issuedAt', 'style', 'rows', 'total'], ['subtotal', 'discount'])
-    && string(value.reference, 256) && value.reference.length > 0
-    && string(value.title, 160) && value.title.length > 0
-    && string(value.client, 120)
-    && integer(value.issuedAt) && value.issuedAt <= Date.now() + 365 * 24 * 60 * 60 * 1000
-    && (value.style === 'essential' || value.style === 'band')
-    && Array.isArray(value.rows) && value.rows.length > 0 && value.rows.length <= MAX_ROWS
-    && value.rows.every(row => object(row)
-      && keys(row, ['description'], ['detail', 'amount'])
-      && string(row.description, 1000)
-      && (row.detail === undefined || string(row.detail, 1000))
-      && (row.amount === undefined || string(row.amount, 100)))
-    && string(value.total, 100)
-    && (value.subtotal === undefined || string(value.subtotal, 100))
-    && (value.discount === undefined || string(value.discount, 100))
-}
-
 function validDocument(value: unknown): value is PortableDocument {
   return object(value)
     && keys(value, ['id', 'draftId', 'draftRevision', 'calculationVersion', 'rendererVersion', 'sha256', 'snapshot', 'pdfBase64'])
@@ -154,7 +136,7 @@ function validDocument(value: unknown): value is PortableDocument {
     && integer(value.calculationVersion, 1, 100)
     && integer(value.rendererVersion, 1, 100)
     && typeof value.sha256 === 'string' && /^[a-f0-9]{64}$/.test(value.sha256)
-    && validSnapshot(value.snapshot)
+    && isIssuedPdfSnapshot(value.snapshot)
     && typeof value.pdfBase64 === 'string'
 }
 
