@@ -65,6 +65,16 @@ La versione originaria usa Supabase Auth. L’attivazione sullo staging è una p
 
 Prima del pilot restano il collegamento effettivo della credenziale Vercel, i flussi Web e Android, il recupero account e il cambio account con modifiche pendenti. [Migrazione Supabase](https://neon.com/docs/auth/migrate/from-supabase)
 
+### Metodi di accesso del pilota
+
+La schermata facoltativa **Account** sul web usa Neon Auth con un codice temporaneo via email o con Google. L’email riunisce registrazione e accesso nello stesso percorso. Google torna alla radice dell’origine web autorizzata in Neon. Le credenziali Google condivise e il mittente email gestito sono riservati allo staging. Prima del lancio configurare credenziali OAuth del soggetto che pubblica Myllo e SMTP con dominio verificato. [Email OTP](https://neon.com/docs/auth/guides/plugins/email-otp) · [Google OAuth](https://neon.com/docs/auth/guides/setup-oauth)
+
+La build espone l’accesso web quando è configurato `VITE_NEON_AUTH_URL`, l’URL pubblico di Neon Auth. I token restano gestiti dall’SDK. L’accesso apre una sessione, mentre la titolarità è verificata dal server. L’app conserva le bozze nel dispositivo e l’accesso da solo non carica, sposta o unisce archivi. La futura associazione presenterà al titolare le bozze locali prima di importarle nello spazio di lavoro verificato.
+
+Su Android il primo avvio offline resta disponibile. Il login nativo richiede il flusso Google nel browser di sistema con rientro verificato nell’app e gestione protetta della sessione. Valutare Apple con l’uscita iOS. Rimandare l’SMS fino a quando il pilota mostra una necessità: Neon richiede un account esistente, il numero associato e un mittente SMS. [Phone Number](https://neon.com/docs/auth/guides/plugins/phone-number)
+
+Il collaudo del pilota richiede il recapito del codice su una casella di prova autorizzata, il rientro da Google con un account di prova, il ripristino della sessione dopo il ricaricamento e il logout. Verificare anche la conservazione di più bozze dopo accesso, logout e cambio di account e il comportamento nei browser con cookie di terze parti bloccati.
+
 ## Staging UE
 
 Lo staging usa il progetto Neon Free `myllo-v2-staging` a Francoforte (`aws-eu-central-1`), la branch `staging` e il database `myllo_staging`. Il progetto Vercel `myllo-v2-staging` usa `fra1` per la funzione Node e protegge le preview con accesso Vercel. Il registro di staging contiene le migrazioni dalla 001 alla 006. La 006 aggiunge il lookup dell’identità titolare. La 005 abilita il limite condiviso per le richieste PDF. La 003 aggiunge la prenotazione dei PDF ordinari. La 004 registra le chiavi di retry e permette al ruolo `myllo_pdf_sealer` di eseguire la funzione senza accedere direttamente alla tabella. Il pilot usa dati sintetici.

@@ -109,6 +109,8 @@ input[aria-invalid=true]:not([type=checkbox]) { background: var(--error-bg) }
 .expired p:last-child { margin-top: var(--s4) }
 dialog { width: min(32rem, calc(100% - 32px)); max-width: none; border: 0; border-radius: var(--r-feature); padding: var(--s6); background: var(--canvas); color: var(--ink) }
 dialog::backdrop { background: var(--scrim) }
+.account-panel { display: grid; gap: var(--s3) }
+.account-panel p { overflow-wrap: anywhere }
 .choices { display: grid; border-radius: var(--r-group); background: var(--surface); margin-top: var(--s4) }
 .choices button { display: grid; gap: var(--s1); text-align: left; min-height: 72px; border-radius: var(--r-control); padding: var(--s3) var(--s4); background: transparent }
 .choices button:hover { background: var(--fill) }

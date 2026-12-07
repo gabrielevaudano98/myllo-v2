@@ -16,10 +16,11 @@
     "db:staging:apply": "node scripts/migrate-staging.mjs --apply"
   },
   "dependencies": {
-    "@capacitor/android": "8.3.0",
-    "@capacitor/core": "8.3.0",
+    "@capacitor/android": "8.6.3",
+    "@capacitor/core": "8.6.3",
     "@capacitor/filesystem": "8.1.6",
     "@capacitor/share": "8.0.3",
+    "@neon/auth": "0.8.2",
     "@vercel/functions": "3.12.1",
     "canonicalize": "5.1.0",
     "idb": "^8.0.3",
@@ -30,7 +31,7 @@
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "8.3.0",
+    "@capacitor/cli": "8.6.3",
     "@electric-sql/pglite": "0.6.1",
     "@types/node": "^22.15.0",
     "@types/pg": "8.23.1",

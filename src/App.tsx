@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Capacitor } from '@capacitor/core'
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { CommercialPanel } from './CommercialPanel'
 import { initialCommercial, type CommercialEvent } from './commercial'
 import { CatalogPanel } from './CatalogPanel'
@@ -13,6 +14,9 @@ import { blankMeasures, defaultPresentation, displayTitle, estimate, euro, newDr
 
 type Screen = 'home' | 'editor' | 'preview' | 'crm' | 'history'
 type Feedback = { message: string; error: boolean }
+
+const AccountPanel = lazy(() => import('./AccountPanel'))
+const webAccount = Boolean(import.meta.env.VITE_NEON_AUTH_URL) && !Capacitor.isNativePlatform()
 
 function ChoiceDialog({ label, open, onClose, children }: { label: string; open: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -48,6 +52,7 @@ export function App() {
   const [notice, setNotice] = useState<Feedback | null>(null)
   const [issue, setIssue] = useState<ReturnType<typeof previewProblem>>(null)
   const [picker, setPicker] = useState(false)
+  const [account, setAccount] = useState(() => webAccount && new URLSearchParams(location.search).has('myllo_access'))
   const [leave, setLeave] = useState(false)
   const [offlineReady, setOfflineReady] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -416,7 +421,9 @@ export function App() {
     <a className="skip" href="#main">Vai al contenuto</a>
     <header className="bar"><div className="shell bar-inner">
       <button className="brand" onClick={leaveEditor} aria-label="Myllo, Lavori"><i aria-hidden="true" />myllo</button>
-      <span className="local-label">Su questo dispositivo</span>
+      {screen === 'home' && webAccount
+        ? <button className="action secondary" type="button" onClick={() => setAccount(true)}>Account</button>
+        : <span className="local-label">Su questo dispositivo</span>}
     </div></header>
     <main className="shell" id="main">
       {screen === 'home' && <>
@@ -566,6 +573,17 @@ export function App() {
         </div>
       </>}
     </main>
+    <ChoiceDialog open={account} label="Il tuo account" onClose={() => {
+      const url = new URL(location.href)
+      if (url.searchParams.has('myllo_access')) {
+        url.searchParams.delete('myllo_access')
+        url.searchParams.delete('neon_auth_session_verifier')
+        history.replaceState(history.state, '', url.href)
+      }
+      setAccount(false)
+    }}>
+      {account && <Suspense fallback={<p role="status">Apro l’account…</p>}><AccountPanel /></Suspense>}
+    </ChoiceDialog>
     <ChoiceDialog open={picker} label="Nuovo preventivo" onClose={() => { fromJob.current = undefined; setPicker(false) }}>
       <div className="choices"><button onClick={() => startDraft('flat')}><strong>A corpo</strong><span>Un importo per il lavoro o per una voce.</span></button>
         <button onClick={() => startDraft('room')}><strong>Per ambienti</strong><span>Superfici e prezzi al m², stanza per stanza.</span></button></div>
