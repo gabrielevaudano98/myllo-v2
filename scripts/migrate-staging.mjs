@@ -7,6 +7,7 @@ const migrationFiles = [
   { id: '001-myllo-v1-reference', path: new URL('../server/schema/reference.sql', import.meta.url) },
   // Migration 002 uses role membership options available since PostgreSQL 16.
   { id: '002-pdf-attestation', path: new URL('../server/schema/002-pdf-attestation.sql', import.meta.url) },
+  { id: '003-pdf-upload-reservations', path: new URL('../server/schema/003-pdf-upload-reservations.sql', import.meta.url) },
 ]
 const ledger = 'myllo_migrations.schema_migration'
 const lockKey = [1_298_604_367, 1_397_142_855]
@@ -166,6 +167,52 @@ export function prepareMigration(source, id = migrationFiles[0].id) {
 
 async function schemaStatus(client) {
   const { rows: [status] } = await client.query(`
+    WITH expected_function(family, function_name, signature, owner_role, caller_role, must_be_volatile) AS (
+        VALUES
+          ('attestation', 'lock_pdf_revision_for_attestation',
+           'myllo_v1.lock_pdf_revision_for_attestation(uuid,uuid,uuid,uuid,integer)', 'myllo_pdf_locker', 'myllo_pdf_verifier', true),
+          ('attestation', 'record_pdf_attestation',
+           'myllo_v1.record_pdf_attestation(jsonb)', 'myllo_pdf_locker', 'myllo_pdf_verifier', true),
+          ('upload', 'reserve_pdf_upload',
+           'myllo_v1.reserve_pdf_upload(uuid,uuid,uuid,text,integer)', 'myllo_pdf_seal_owner', 'myllo_pdf_sealer', true),
+          ('upload', 'load_pdf_upload',
+           'myllo_v1.load_pdf_upload(uuid,uuid,uuid)', 'myllo_pdf_seal_owner', 'myllo_pdf_sealer', false),
+          ('upload', 'confirm_pdf_upload',
+           'myllo_v1.confirm_pdf_upload(jsonb,jsonb)', 'myllo_pdf_seal_owner', 'myllo_pdf_sealer', true)
+    ), function_status AS (
+        SELECT e.family, count(*)::integer AS present,
+               (count(*) FILTER (WHERE p.oid = pg_catalog.to_regprocedure(e.signature)
+                 AND NOT (owner.rolcanlogin OR owner.rolsuper OR owner.rolbypassrls)
+                 AND NOT (caller.rolcanlogin OR caller.rolsuper OR caller.rolbypassrls)
+                 AND NOT pg_catalog.pg_has_role(caller.oid, owner.oid, 'MEMBER')
+                 AND p.prosecdef AND (NOT e.must_be_volatile OR p.provolatile = 'v')
+                 AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig)
+                 AND pg_catalog.has_schema_privilege(caller.oid, p.pronamespace, 'USAGE')
+                 AND pg_catalog.has_function_privilege(caller.oid, p.oid, 'EXECUTE')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+                     WHERE a.privilege_type = 'EXECUTE' AND (
+                         a.grantee NOT IN (owner.oid, caller.oid)
+                         OR (a.grantee = caller.oid AND a.is_grantable)
+                     )
+                 )
+                 AND NOT EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_class c
+                     WHERE c.relnamespace = p.pronamespace AND c.relkind IN ('r', 'p') AND (
+                         pg_catalog.has_any_column_privilege(caller.oid, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+                         OR pg_catalog.has_table_privilege(caller.oid, c.oid, 'DELETE,TRUNCATE,TRIGGER')
+                     )
+                 )))::integer AS ready
+        FROM expected_function e
+        JOIN pg_catalog.pg_proc p ON p.pronamespace = pg_catalog.to_regnamespace('myllo_v1') AND p.proname = e.function_name
+        LEFT JOIN pg_catalog.pg_roles owner ON owner.oid = p.proowner AND owner.rolname = e.owner_role
+        LEFT JOIN pg_catalog.pg_roles caller ON caller.rolname = e.caller_role
+        GROUP BY e.family
+    ), upload_epoch AS (
+        SELECT a.atttypid FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid = pg_catalog.to_regclass('myllo_v1.artifact')
+          AND a.attname = 'reservation_recovery_epoch' AND a.attnum > 0 AND NOT a.attisdropped
+    )
     SELECT pg_catalog.to_regnamespace('myllo_v1') IS NOT NULL AS schema_present,
            (SELECT count(*)::integer FROM pg_catalog.pg_class c WHERE c.relkind = 'r' AND c.oid IN (
                pg_catalog.to_regclass('myllo_v1.workspace'),
@@ -174,37 +221,23 @@ async function schemaStatus(client) {
            pg_catalog.to_regclass('${ledger}') IS NOT NULL AS ledger_present,
            EXISTS (SELECT 1 FROM pg_catalog.pg_class c
                WHERE c.oid = pg_catalog.to_regclass('${ledger}') AND c.relkind = 'r') AS has_ledger,
-           (SELECT count(*)::integer FROM pg_catalog.pg_proc p
-               WHERE p.pronamespace = pg_catalog.to_regnamespace('myllo_v1')
-                 AND p.proname IN ('lock_pdf_revision_for_attestation', 'record_pdf_attestation')) AS pdf_functions,
-           (SELECT count(*)::integer FROM pg_catalog.pg_proc p
-               JOIN pg_catalog.pg_roles locker ON locker.oid = p.proowner
-               JOIN pg_catalog.pg_roles verifier ON verifier.rolname = 'myllo_pdf_verifier'
-               WHERE p.oid IN (
-                   pg_catalog.to_regprocedure('myllo_v1.lock_pdf_revision_for_attestation(uuid,uuid,uuid,uuid,integer)'),
-                   pg_catalog.to_regprocedure('myllo_v1.record_pdf_attestation(jsonb)')
-               ) AND locker.rolname = 'myllo_pdf_locker'
-                 AND NOT (locker.rolcanlogin OR locker.rolsuper OR locker.rolbypassrls)
-                 AND NOT (verifier.rolcanlogin OR verifier.rolsuper OR verifier.rolbypassrls)
-                 AND NOT pg_catalog.pg_has_role(verifier.oid, locker.oid, 'MEMBER')
-                 AND p.prosecdef AND p.provolatile = 'v'
-                 AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig)
-                 AND pg_catalog.has_schema_privilege(verifier.oid, p.pronamespace, 'USAGE')
-                 AND pg_catalog.has_function_privilege(verifier.oid, p.oid, 'EXECUTE')
-                 AND NOT EXISTS (
-                     SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
-                     WHERE a.privilege_type = 'EXECUTE' AND (
-                         a.grantee NOT IN (locker.oid, verifier.oid)
-                         OR (a.grantee = verifier.oid AND a.is_grantable)
-                     )
-                 )
-                 AND NOT EXISTS (
-                     SELECT 1 FROM pg_catalog.pg_class c
-                     WHERE c.relnamespace = p.pronamespace AND c.relkind IN ('r', 'p') AND (
-                         pg_catalog.has_any_column_privilege(verifier.oid, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
-                         OR pg_catalog.has_table_privilege(verifier.oid, c.oid, 'DELETE,TRUNCATE,TRIGGER')
-                     )
-                 )) AS pdf_ready_functions
+           coalesce((SELECT present FROM function_status WHERE family = 'attestation'), 0) AS pdf_functions,
+           coalesce((SELECT ready FROM function_status WHERE family = 'attestation'), 0) AS pdf_ready_functions,
+           coalesce((SELECT present FROM function_status WHERE family = 'upload'), 0) AS upload_functions,
+           coalesce((SELECT ready FROM function_status WHERE family = 'upload'), 0) AS upload_ready_functions,
+           EXISTS (SELECT 1 FROM upload_epoch) AS upload_epoch_present,
+           EXISTS (SELECT 1 FROM upload_epoch WHERE atttypid = pg_catalog.to_regtype('pg_catalog.uuid')) AS upload_epoch_uuid,
+           EXISTS (
+               SELECT 1 FROM pg_catalog.pg_trigger t
+               WHERE t.tgrelid = pg_catalog.to_regclass('myllo_v1.artifact')
+                 AND t.tgname = 'keep_pdf_reservation_epoch' AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
+                 AND t.tgfoid = pg_catalog.to_regprocedure('myllo_v1.keep_pdf_reservation_epoch()')
+           ) AS upload_epoch_trigger,
+           EXISTS (
+               SELECT 1 FROM pg_catalog.pg_constraint c
+               WHERE c.conrelid = pg_catalog.to_regclass('myllo_v1.artifact')
+                 AND c.conname = 'pdf_reservation_kind' AND c.contype = 'c' AND c.convalidated
+           ) AS upload_epoch_constraint
   `)
   return status
 }
@@ -219,11 +252,18 @@ function validateSchema(status, appliedCount) {
   if (appliedCount === 0 && status.schema_present) {
     throw new StagingMigrationError('Lo schema Myllo esiste già senza la ricevuta della migrazione 001.')
   }
-  if (appliedCount === 2 && (status.pdf_functions !== 2 || status.pdf_ready_functions !== 2)) {
+  if (appliedCount >= 2 && (status.pdf_functions !== 2 || status.pdf_ready_functions !== 2)) {
     throw new StagingMigrationError('Le funzioni o i permessi registrati nella migrazione 002 non sono integri.')
   }
   if (appliedCount < 2 && status.pdf_functions !== 0) {
     throw new StagingMigrationError('Esistono funzioni PDF senza la ricevuta della migrazione 002.')
+  }
+  if (appliedCount >= 3 && (!status.upload_epoch_uuid || !status.upload_epoch_trigger || !status.upload_epoch_constraint
+    || status.upload_functions !== 3 || status.upload_ready_functions !== 3)) {
+    throw new StagingMigrationError('La struttura o i permessi registrati nella migrazione 003 non sono integri.')
+  }
+  if (appliedCount < 3 && (status.upload_epoch_present || status.upload_functions !== 0)) {
+    throw new StagingMigrationError('Esistono oggetti per il caricamento PDF senza la ricevuta della migrazione 003.')
   }
 }
 

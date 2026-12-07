@@ -14,25 +14,45 @@ const environment = { MYLLO_STAGING_DATABASE_URL: `postgresql://test_migration:p
 const config = readStagingConfig(environment)
 const reference = await readFile(new URL('../server/schema/reference.sql', import.meta.url), 'utf8')
 const pdfSchema = await readFile(new URL('../server/schema/002-pdf-attestation.sql', import.meta.url), 'utf8')
-const migrations = [prepareMigration(reference), prepareMigration(pdfSchema, '002-pdf-attestation')]
-const [referenceMigration, pdfMigration] = migrations
+const uploadSchema = await readFile(new URL('../server/schema/003-pdf-upload-reservations.sql', import.meta.url), 'utf8')
+const migrations = [
+  prepareMigration(reference),
+  prepareMigration(pdfSchema, '002-pdf-attestation'),
+  prepareMigration(uploadSchema, '003-pdf-upload-reservations'),
+]
+const [referenceMigration, pdfMigration, uploadMigration] = migrations
 const receipt = ({ id, checksum }) => ({ migration_id: id, sha256: checksum })
+
+const referenceCatalog = { schema_present: true, reference_tables: 2 }
+const pdfCatalog = { pdf_functions: 2, pdf_ready_functions: 2 }
+const uploadCatalog = {
+  upload_functions: 3, upload_ready_functions: 3,
+  upload_epoch_present: true, upload_epoch_uuid: true, upload_epoch_trigger: true, upload_epoch_constraint: true,
+}
+const catalogByMigration = new Map([
+  [referenceMigration, referenceCatalog], [pdfMigration, pdfCatalog], [uploadMigration, uploadCatalog],
+])
 
 function fakeClient({ database = 'myllo_staging', applied = [], overrides = {}, failSql, commitCommand = 'COMMIT' } = {}) {
   const queries = []
-  const hasReference = applied.some(item => item.migration_id === referenceMigration.id)
-  const hasPdf = applied.some(item => item.migration_id === pdfMigration.id)
+  const appliedCatalog = migrations.filter(({ id }) => applied.some(item => item.migration_id === id))
+    .map(migration => catalogByMigration.get(migration))
   let state = {
     receipts: [...applied],
-    status: {
-      schema_present: hasReference,
-      reference_tables: hasReference ? 2 : 0,
+    status: Object.assign({
+      schema_present: false,
+      reference_tables: 0,
       ledger_present: applied.length > 0,
       has_ledger: applied.length > 0,
-      pdf_functions: hasPdf ? 2 : 0,
-      pdf_ready_functions: hasPdf ? 2 : 0,
-      ...overrides,
-    },
+      pdf_functions: 0,
+      pdf_ready_functions: 0,
+      upload_functions: 0,
+      upload_ready_functions: 0,
+      upload_epoch_present: false,
+      upload_epoch_uuid: false,
+      upload_epoch_trigger: false,
+      upload_epoch_constraint: false,
+    }, ...appliedCatalog, overrides),
   }
   let transaction
 
@@ -50,20 +70,20 @@ function fakeClient({ database = 'myllo_staging', applied = [], overrides = {}, 
         return { rows: [], command: commitCommand }
       } else if (current.includes('current_database()')) {
         return { rows: [{ database }] }
-      } else if (current.startsWith('SELECT pg_catalog.to_regnamespace')) {
+      } else if (current.includes('AS schema_present')) {
         return { rows: [{ ...state.status }] }
       } else if (current.startsWith('SELECT migration_id, sha256')) {
         return { rows: [...state.receipts].sort((a, b) => a.migration_id.localeCompare(b.migration_id)) }
       } else if (current.startsWith('CREATE TABLE myllo_migrations.schema_migration')) {
         Object.assign(state.status, { ledger_present: true, has_ledger: true })
-      } else if (current === referenceMigration.sql.trim()) {
-        if (failSql === referenceMigration.id) throw new Error('injected SQL failure')
-        Object.assign(state.status, { schema_present: true, reference_tables: 2 })
-      } else if (current === pdfMigration.sql.trim()) {
-        if (failSql === pdfMigration.id) throw new Error('injected SQL failure')
-        Object.assign(state.status, { pdf_functions: 2, pdf_ready_functions: 2 })
       } else if (current.startsWith('INSERT INTO myllo_migrations.schema_migration')) {
         state.receipts.push({ migration_id: params[0], sha256: params[1] })
+      } else {
+        const migration = migrations.find(item => current === item.sql.trim())
+        if (migration) {
+          if (failSql === migration.id) throw new Error('injected SQL failure')
+          Object.assign(state.status, catalogByMigration.get(migration))
+        }
       }
       return { rows: [] }
     },
@@ -72,6 +92,24 @@ function fakeClient({ database = 'myllo_staging', applied = [], overrides = {}, 
 
 function run(client, action = 'apply', plan = migrations) {
   return runStagingMigration(client, { action, config, migrations: plan })
+}
+
+async function withStagingDb(testDatabase) {
+  const db = await PGlite.create()
+  try {
+    const { rows: [{ database }] } = await db.query('SELECT pg_catalog.current_database() AS database')
+    const client = {
+      async query(sql, params) {
+        if (params || /^\s*(?:SELECT|WITH)\b/iu.test(sql)) return db.query(sql, params)
+        await db.exec(sql)
+        return { rows: [], command: sql === 'COMMIT' ? 'COMMIT' : undefined }
+      },
+    }
+    const execute = (action, plan = migrations) => runStagingMigration(client, {
+      action, config: { expectedDatabase: database }, migrations: plan,
+    })
+    await testDatabase(db, execute)
+  } finally { await db.close() }
 }
 
 test('accetta soltanto un endpoint Neon diretto e il nome di staging atteso', () => {
@@ -99,7 +137,8 @@ test('accetta soltanto un endpoint Neon diretto e il nome di staging atteso', ()
 
 test('estrae solo il corpo del wrapper e conserva commenti e blocchi DO', () => {
   assert.equal(referenceMigration.checksum, '7ce3cc57fa964b34775c72257356dfe69ae2807c1491e634195f65e25e4179aa')
-  assert.equal(pdfMigration.checksum, createHash('sha256').update(pdfSchema).digest('hex'))
+  assert.equal(pdfMigration.checksum, 'bd3a51e0bfaa5e4cce5fc25bbeddbfbe2ba32ed0f31839a0fdaab36a559bb68a')
+  assert.equal(uploadMigration.checksum, createHash('sha256').update(uploadSchema).digest('hex'))
   assert.match(referenceMigration.sql, /CREATE SCHEMA myllo_v1;/)
   assert.match(referenceMigration.sql, /DO \$\$\nDECLARE/)
   for (const migration of migrations) {
@@ -133,7 +172,7 @@ test('controlla la migrazione in sola lettura e lascia invariato il registro', a
   assert.equal(commands.at(-1), 'COMMIT')
 })
 
-test('applica entrambe le migrazioni una sola volta, in ordine e nella stessa transazione', async () => {
+test('applica tutte le migrazioni una sola volta, in ordine e nella stessa transazione', async () => {
   const client = fakeClient()
   assert.deepEqual(await run(client), { status: 'applied', changed: true })
   assert.deepEqual(await run(client), { status: 'applied', changed: false })
@@ -148,28 +187,42 @@ test('applica entrambe le migrazioni una sola volta, in ordine e nella stessa tr
   assert.equal(client.queries.slice(0, client.queries.findIndex(item => item.sql === 'COMMIT')).filter(item => item.sql === 'BEGIN').length, 1)
 })
 
-test('applica la sola 002 quando la ricevuta e lo schema 001 sono validi', async () => {
-  const client = fakeClient({ applied: [receipt(referenceMigration)] })
-  assert.deepEqual(await run(client, 'check'), { status: 'pending', changed: false })
-  assert.deepEqual(await run(client), { status: 'applied', changed: true })
-  assert.ok(!client.queries.some(item => item.sql === referenceMigration.sql.trim()))
-  assert.ok(client.queries.some(item => item.sql === pdfMigration.sql.trim()))
-  const inserted = client.queries.filter(item => item.sql.startsWith('INSERT INTO'))
-  assert.deepEqual(inserted.map(item => item.params), [[pdfMigration.id, pdfMigration.checksum]])
+test('applica solo le migrazioni mancanti quando le ricevute esistenti sono valide', async () => {
+  for (const prefixLength of [1, 2]) {
+    const client = fakeClient({ applied: migrations.slice(0, prefixLength).map(receipt) })
+    assert.deepEqual(await run(client, 'check'), { status: 'pending', changed: false })
+    assert.deepEqual(await run(client), { status: 'applied', changed: true })
+    const pending = migrations.slice(prefixLength)
+    const writes = client.queries.filter(item => migrations.some(migration => item.sql === migration.sql.trim()))
+    assert.deepEqual(writes.map(item => item.sql), pending.map(migration => migration.sql.trim()))
+    const inserted = client.queries.filter(item => item.sql.startsWith('INSERT INTO'))
+    assert.deepEqual(inserted.map(item => item.params), pending.map(migration => [migration.id, migration.checksum]))
+  }
 })
 
 test('rifiuta mutazioni dei checksum, buchi, migrazioni sconosciute e divergenze del catalogo', async () => {
   const first = receipt(referenceMigration)
   const second = receipt(pdfMigration)
+  const third = receipt(uploadMigration)
   for (const options of [
     { database: 'production' },
     { applied: [{ ...first, sha256: 'a'.repeat(64) }] },
     { applied: [first, { ...second, sha256: 'a'.repeat(64) }] },
-    { applied: [first, second, { migration_id: '003-future', sha256: 'a'.repeat(64) }] },
+    { applied: [first, second, { ...third, sha256: 'a'.repeat(64) }] },
+    { applied: [first, second, third, { migration_id: '004-future', sha256: 'a'.repeat(64) }] },
     { applied: [second] },
+    { applied: [first, third] },
     { applied: [first], overrides: { reference_tables: 1 } },
     { applied: [first], overrides: { pdf_functions: 1 } },
     { applied: [first, second], overrides: { pdf_ready_functions: 1 } },
+    { applied: [first, second], overrides: { upload_epoch_present: true } },
+    { applied: [first, second], overrides: { upload_functions: 1 } },
+    { applied: [first, second, third], overrides: { pdf_ready_functions: 1 } },
+    { applied: [first, second, third], overrides: { upload_epoch_uuid: false } },
+    { applied: [first, second, third], overrides: { upload_epoch_trigger: false } },
+    { applied: [first, second, third], overrides: { upload_epoch_constraint: false } },
+    { applied: [first, second, third], overrides: { upload_functions: 4 } },
+    { applied: [first, second, third], overrides: { upload_ready_functions: 2 } },
     { overrides: { schema_present: true } },
     { overrides: { ledger_present: true } },
   ]) {
@@ -182,24 +235,29 @@ test('rifiuta mutazioni dei checksum, buchi, migrazioni sconosciute e divergenze
 
 test('rifiuta un piano incompleto o invertito prima di aprire la transazione', async () => {
   const client = fakeClient()
-  for (const plan of [[], [referenceMigration], [...migrations].reverse()]) {
+  for (const plan of [[], migrations.slice(0, 2), [...migrations].reverse()]) {
     await assert.rejects(run(client, 'apply', plan), /piano delle migrazioni/)
   }
   assert.equal(client.queries.length, 0)
 })
 
-test('annulla la 001 appena scritta se la 002 fallisce e preserva una 001 già confermata', async () => {
-  const failing = fakeClient({ failSql: pdfMigration.id })
-  await assert.rejects(run(failing), /injected SQL failure/)
-  assert.ok(failing.queries.some(item => item.params?.[0] === referenceMigration.id && item.sql.startsWith('INSERT INTO')))
-  assert.equal(failing.queries.at(-1).sql, 'ROLLBACK')
-  assert.deepEqual(await run(failing, 'check'), { status: 'pending', changed: false })
-  assert.deepEqual(failing.queries.filter(item => item.sql.startsWith('SELECT migration_id')).length, 0)
+test('annulla solo le migrazioni della transazione in corso quando la 002 o la 003 falliscono', async () => {
+  for (const failIndex of [1, 2]) {
+    const prior = migrations.slice(0, failIndex)
+    const failSql = migrations[failIndex].id
+    const failing = fakeClient({ failSql })
+    await assert.rejects(run(failing), /injected SQL failure/)
+    const inserts = failing.queries.filter(item => item.sql.startsWith('INSERT INTO'))
+    assert.deepEqual(inserts.map(item => item.params[0]), prior.map(migration => migration.id))
+    assert.equal(failing.queries.at(-1).sql, 'ROLLBACK')
+    assert.deepEqual(await run(failing, 'check'), { status: 'pending', changed: false })
+    assert.ok(!failing.queries.some(item => item.sql.startsWith('SELECT migration_id')))
 
-  const legacy = fakeClient({ applied: [receipt(referenceMigration)], failSql: pdfMigration.id })
-  await assert.rejects(run(legacy), /injected SQL failure/)
-  assert.deepEqual(await run(legacy, 'check'), { status: 'pending', changed: false })
-  assert.ok(!legacy.queries.some(item => item.sql === referenceMigration.sql.trim()))
+    const legacy = fakeClient({ applied: prior.map(receipt), failSql })
+    await assert.rejects(run(legacy), /injected SQL failure/)
+    assert.deepEqual(await run(legacy, 'check'), { status: 'pending', changed: false })
+    assert.ok(!legacy.queries.some(item => prior.some(migration => item.sql === migration.sql.trim())))
+  }
 })
 
 test('rifiuta un commit non confermato', async () => {
@@ -207,18 +265,8 @@ test('rifiuta un commit non confermato', async () => {
   await assert.rejects(run(aborted), /non ha confermato il commit/)
 })
 
-test('applica i file reali in un PostgreSQL incorporato e rileva un permesso cambiato', async () => {
-  const db = await PGlite.create()
-  try {
-    const { rows: [{ database }] } = await db.query('SELECT pg_catalog.current_database() AS database')
-    const client = {
-      async query(sql, params) {
-        if (params || /^\s*SELECT\b/iu.test(sql)) return db.query(sql, params)
-        await db.exec(sql)
-        return { rows: [], command: sql === 'COMMIT' ? 'COMMIT' : undefined }
-      },
-    }
-    const execute = action => runStagingMigration(client, { action, config: { expectedDatabase: database }, migrations })
+test('applica i file reali in un PostgreSQL incorporato e rileva un permesso cambiato', () => (
+  withStagingDb(async (db, execute) => {
     assert.deepEqual(await execute('check'), { status: 'pending', changed: false })
     assert.deepEqual(await execute('apply'), { status: 'applied', changed: true })
     assert.deepEqual(await execute('apply'), { status: 'applied', changed: false })
@@ -243,9 +291,50 @@ test('applica i file reali in un PostgreSQL incorporato e rileva un permesso cam
     await db.exec('REVOKE USAGE ON SCHEMA myllo_v1 FROM myllo_pdf_verifier')
     await assert.rejects(execute('check'), /funzioni o i permessi/)
     await db.exec('GRANT USAGE ON SCHEMA myllo_v1 TO myllo_pdf_verifier')
+    await db.exec('GRANT EXECUTE ON FUNCTION myllo_v1.confirm_pdf_upload(jsonb,jsonb) TO myllo_unrelated_fixture')
+    await assert.rejects(execute('check'), /migrazione 003/)
+    await db.exec('REVOKE EXECUTE ON FUNCTION myllo_v1.confirm_pdf_upload(jsonb,jsonb) FROM myllo_unrelated_fixture')
+    await db.exec('GRANT UPDATE (state) ON myllo_v1.artifact TO myllo_pdf_sealer')
+    await assert.rejects(execute('check'), /migrazione 003/)
+    await db.exec('REVOKE UPDATE (state) ON myllo_v1.artifact FROM myllo_pdf_sealer')
+    await db.exec('ALTER TABLE myllo_v1.artifact DISABLE TRIGGER keep_pdf_reservation_epoch')
+    await assert.rejects(execute('check'), /migrazione 003/)
+    await db.exec('ALTER TABLE myllo_v1.artifact ENABLE TRIGGER keep_pdf_reservation_epoch')
     assert.deepEqual(await execute('check'), { status: 'applied', changed: false })
-  } finally { await db.close() }
-})
+  })
+))
+
+test('aggiorna uno schema 002 con dati e conserva le ricevute precedenti anche dopo un errore 003', () => (
+  withStagingDb(async (db, execute) => {
+    await db.exec(reference)
+    await db.exec(pdfSchema)
+    await db.exec(`
+      CREATE SCHEMA myllo_migrations;
+      CREATE TABLE myllo_migrations.schema_migration (
+        migration_id text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()
+      );
+      INSERT INTO myllo_v1.workspace (id) VALUES ('00000000-0000-4000-8000-000000000001');
+    `)
+    for (const migration of [referenceMigration, pdfMigration]) {
+      await db.query(`INSERT INTO myllo_migrations.schema_migration (migration_id, sha256, applied_at)
+        VALUES ($1, $2, '2026-12-01T00:00:00Z')`, [migration.id, migration.checksum])
+    }
+    const queryReceipts = () => db.query('SELECT * FROM myllo_migrations.schema_migration ORDER BY migration_id')
+    const { rows: prior } = await queryReceipts()
+    assert.deepEqual(await execute('check'), { status: 'pending', changed: false })
+
+    const broken = prepareMigration(uploadSchema.replace(/COMMIT;\s*$/u, 'SELECT 1 / 0; COMMIT;'), uploadMigration.id)
+    await assert.rejects(execute('apply', [referenceMigration, pdfMigration, broken]), /division by zero/)
+    assert.deepEqual((await queryReceipts()).rows, prior)
+    assert.deepEqual(await execute('check'), { status: 'pending', changed: false })
+
+    assert.deepEqual(await execute('apply'), { status: 'applied', changed: true })
+    const { rows: updated } = await queryReceipts()
+    assert.deepEqual(updated.slice(0, 2), prior)
+    assert.equal(updated[2].sha256, uploadMigration.checksum)
+    assert.equal((await db.query('SELECT count(*)::integer AS total FROM myllo_v1.workspace')).rows[0].total, 1)
+  })
+))
 
 test('l’errore CLI non stampa URL o credenziale e richiede un’opzione esplicita', () => {
   const path = new URL('./migrate-staging.mjs', import.meta.url)
