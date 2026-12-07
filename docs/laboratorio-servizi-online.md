@@ -39,6 +39,14 @@ Il servizio di sigillo verifica tipo, dimensione (fino a 20 MB) e SHA-256 dei by
 
 Le prove usano uno storage simulato e coprono upload incompleti, hash discrepanti, retry e doppia conferma, copia assente durante il recupero, epoca superata e sovrascrittura tardiva dello staging. Il test PostgreSQL collega l’adattatore al servizio di sigillo e verifica prenotazioni ripetute, conferme concorrenti, ripristino e isolamento delle chiavi temporanee. La configurazione dello storage rimane in attesa di qualificazione.
 
+## API di caricamento PDF
+
+Il gestore Fetch in `server/pdfUploadApi.ts` implementa `POST /v1/documents` e `POST /v1/documents/{documentId}/complete` per l’origine `workspace`. Usa il workspace del titolare verificato e richiede `Idempotency-Key` e `X-Myllo-Recovery-Epoch`. Il cookie web richiede un’origine configurata e Android può usare un bearer senza intestazione `Origin`. I metadati JSON sono limitati a 2 KiB.
+
+La prenotazione firma un PUT privato della durata massima di cinque minuti, vincolato alla chiave di staging dell’epoca. Un retry della prenotazione già verificata restituisce `document_already_verified` e il client può leggere l’esito tramite completamento. Il completamento può passare da `awaiting_bytes` a `verified` con la stessa chiave HTTP dopo il PUT. La risposta di completamento contiene ID, SHA-256 e stato.
+
+Il gestore è collaudato con dipendenze simulate. Prima di esporlo su Vercel servono il verificatore reale della sessione, il registro durevole delle chiavi di idempotenza, la limitazione condivisa delle richieste e uno store qualificato. Il registro deve legare workspace, epoca, azione e payload e tenere fuori gli URL firmati.
+
 ## Staging UE
 
 Lo staging usa il progetto Neon Free `myllo-v2-staging` a Francoforte (`aws-eu-central-1`), la branch `staging` e il database `myllo_staging`. Il progetto Vercel `myllo-v2-staging` usa `fra1` per la funzione Node e protegge le preview con accesso Vercel. Il registro di staging contiene le migrazioni 001, 002 e 003. La 003 aggiunge la prenotazione dei PDF ordinari e il ruolo `myllo_pdf_sealer`, senza login. Il pilot usa dati sintetici.
