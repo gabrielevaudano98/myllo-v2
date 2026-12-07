@@ -52,6 +52,7 @@ test('la quota è condivisa fra istanze, separata per azione e non cresce dopo u
     assert.equal(await first(owner, 'reserve'), null)
     await db.query('update myllo_v1.workspace set recovery_epoch = $1 where id = $2', [id(5), owner.workspaceId])
     assert.equal(await first(owner, 'reserve'), 'stale')
-    assert.equal((await db.query('select count(*)::integer as count from myllo_v1.pdf_upload_quota')).rows[0].count, 3)
+    const rows = await db.query<{ count: number }>('select count(*)::integer as count from myllo_v1.pdf_upload_quota')
+    assert.equal(rows.rows[0]?.count, 3)
   } finally { await db.close() }
 })
