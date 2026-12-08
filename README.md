@@ -30,6 +30,8 @@ Da **Backup e ripristino**, esporta le bozze e i PDF archiviati con una passphra
 
 Per Android esegui `npm run build` e `npx cap sync android`. Il progetto usa Capacitor 8 e Java 21. Android SDK e un dispositivo o emulatore sono necessari per compilazione e collaudo con rete disattivata. Il package `it.myllo.pilot` è provvisorio.
 
+Il workflow **Android offline pilot** costruisce entrambi gli APK, installa l’app su un emulatore Android 16 appena avviato e verifica l’assenza di una rete predefinita. Il test salva due bozze, a corpo e per ambienti, poi le riapre in un nuovo processo con la rete ancora disattivata. Per ripeterlo in locale, da `android/` esegui `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest`. Dalla radice esegui `bash scripts/test-android-offline.sh` con un emulatore appena creato.
+
 ## Listino e richieste
 
 **Listino personale** gestisce voci e suggerimenti senza prezzo. Dai preventivi **Aggiungi da listino** copia i dati in una nuova voce. La modifica della tariffa nel listino vale per gli inserimenti successivi.
