@@ -11,6 +11,7 @@ const migrationFiles = [
   { id: '004-pdf-upload-claims', path: new URL('../server/schema/004-pdf-upload-claims.sql', import.meta.url) },
   { id: '005-pdf-upload-rate-limits', path: new URL('../server/schema/005-pdf-upload-rate-limits.sql', import.meta.url) },
   { id: '006-owner-workspace-lookup', path: new URL('../server/schema/006-owner-workspace-lookup.sql', import.meta.url) },
+  { id: '007-sync-feed-receipts', path: new URL('../server/schema/007-sync-feed-receipts.sql', import.meta.url) },
 ]
 const ledger = 'myllo_migrations.schema_migration'
 const lockKey = [1_298_604_367, 1_397_142_855]
@@ -233,6 +234,22 @@ async function schemaStatus(client) {
         SELECT p.oid, p.polrelid, p.polpermissive, p.polcmd, p.polroles, p.polqual, c.relrowsecurity, c.relforcerowsecurity
         FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
         WHERE p.polrelid = pg_catalog.to_regclass('myllo_v1.workspace_member') AND p.polname = 'myllo_owner_lookup_member_read'
+    ), sync_receipt_constraint(relation_name, constraint_name, constraint_type, definition) AS (
+        VALUES
+            ('myllo_v1.command_receipt', 'command_receipt_feed_requires_applied', 'c',
+                $definition$CHECK (((committed_through IS NULL) OR (NOT ((receipt ->> 'status'::text) IS DISTINCT FROM 'applied'::text))))$definition$),
+            ('myllo_v1.command_receipt', 'command_receipt_pdf_claim_has_no_feed', 'c',
+                $definition$CHECK (((committed_through IS NULL) OR (operation_family <> ALL (ARRAY['pdf_upload_reserve'::text, 'pdf_upload_complete'::text]))))$definition$),
+            ('myllo_v1.command_receipt', 'command_receipt_feed_boundary', 'u',
+                'UNIQUE (workspace_id, recovery_epoch, operation_id, committed_through)'),
+            ('myllo_v1.change_commit', 'change_commit_applied_receipt', 'f',
+                'FOREIGN KEY (workspace_id, recovery_epoch, operation_id, through_sequence) REFERENCES myllo_v1.command_receipt(workspace_id, recovery_epoch, operation_id, committed_through) DEFERRABLE INITIALLY DEFERRED')
+    ), sync_receipt_status AS (
+        SELECT count(*)::integer AS present,
+               (count(*) FILTER (WHERE k.contype::text = e.constraint_type AND k.convalidated
+                   AND pg_catalog.pg_get_constraintdef(k.oid) = e.definition))::integer AS ready
+        FROM sync_receipt_constraint e JOIN pg_catalog.pg_constraint k
+            ON k.conrelid = pg_catalog.to_regclass(e.relation_name) AND k.conname = e.constraint_name
     )
     SELECT pg_catalog.to_regnamespace('myllo_v1') IS NOT NULL AS schema_present,
            (SELECT count(*)::integer FROM pg_catalog.pg_class c WHERE c.relkind = 'r' AND c.oid IN (
@@ -315,7 +332,9 @@ async function schemaStatus(client) {
                SELECT 1 FROM pg_catalog.pg_constraint c
                WHERE c.conrelid = pg_catalog.to_regclass('myllo_v1.artifact')
                  AND c.conname = 'pdf_reservation_kind' AND c.contype = 'c' AND c.convalidated
-           ) AS upload_epoch_constraint
+           ) AS upload_epoch_constraint,
+           (SELECT present FROM sync_receipt_status) AS sync_receipt_constraints,
+           (SELECT ready FROM sync_receipt_status) AS sync_receipt_ready_constraints
   `)
   return status
 }
@@ -362,6 +381,12 @@ function validateSchema(status, appliedCount) {
   }
   if (appliedCount < 6 && (status.owner_lookup_policy_present || status.owner_lookup_functions !== 0)) {
     throw new StagingMigrationError('Esistono oggetti per il lookup del workspace senza la ricevuta della migrazione 006.')
+  }
+  if (appliedCount >= 7 && (status.sync_receipt_constraints !== 4 || status.sync_receipt_ready_constraints !== 4)) {
+    throw new StagingMigrationError('I vincoli registrati nella migrazione 007 non sono integri.')
+  }
+  if (appliedCount < 7 && status.sync_receipt_constraints !== 0) {
+    throw new StagingMigrationError('Esistono vincoli per le ricevute del feed senza la ricevuta della migrazione 007.')
   }
 }
 

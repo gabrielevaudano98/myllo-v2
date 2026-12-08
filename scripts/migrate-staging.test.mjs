@@ -18,6 +18,7 @@ const uploadSchema = await readFile(new URL('../server/schema/003-pdf-upload-res
 const claimSchema = await readFile(new URL('../server/schema/004-pdf-upload-claims.sql', import.meta.url), 'utf8')
 const quotaSchema = await readFile(new URL('../server/schema/005-pdf-upload-rate-limits.sql', import.meta.url), 'utf8')
 const ownerSchema = await readFile(new URL('../server/schema/006-owner-workspace-lookup.sql', import.meta.url), 'utf8')
+const syncReceiptSchema = await readFile(new URL('../server/schema/007-sync-feed-receipts.sql', import.meta.url), 'utf8')
 const migrations = [
   prepareMigration(reference),
   prepareMigration(pdfSchema, '002-pdf-attestation'),
@@ -25,8 +26,9 @@ const migrations = [
   prepareMigration(claimSchema, '004-pdf-upload-claims'),
   prepareMigration(quotaSchema, '005-pdf-upload-rate-limits'),
   prepareMigration(ownerSchema, '006-owner-workspace-lookup'),
+  prepareMigration(syncReceiptSchema, '007-sync-feed-receipts'),
 ]
-const [referenceMigration, pdfMigration, uploadMigration, claimMigration, quotaMigration, ownerMigration] = migrations
+const [referenceMigration, pdfMigration, uploadMigration, claimMigration, quotaMigration, ownerMigration, syncReceiptMigration] = migrations
 const receipt = ({ id, checksum }) => ({ migration_id: id, sha256: checksum })
 
 const referenceCatalog = { schema_present: true, reference_tables: 2 }
@@ -42,10 +44,11 @@ const quotaCatalog = {
 const ownerCatalog = {
   owner_lookup_functions: 1, owner_lookup_ready_functions: 1, owner_lookup_policy_present: true, owner_lookup_policy_ready: true,
 }
+const syncReceiptCatalog = { sync_receipt_constraints: 4, sync_receipt_ready_constraints: 4 }
 const catalogByMigration = new Map([
   [referenceMigration, referenceCatalog], [pdfMigration, pdfCatalog], [uploadMigration, uploadCatalog],
   [claimMigration, claimCatalog], [quotaMigration, quotaCatalog],
-  [ownerMigration, ownerCatalog],
+  [ownerMigration, ownerCatalog], [syncReceiptMigration, syncReceiptCatalog],
 ])
 
 function fakeClient({ database = 'myllo_staging', applied = [], overrides = {}, failSql, commitCommand = 'COMMIT' } = {}) {
@@ -80,6 +83,8 @@ function fakeClient({ database = 'myllo_staging', applied = [], overrides = {}, 
       owner_lookup_ready_functions: 0,
       owner_lookup_policy_present: false,
       owner_lookup_policy_ready: false,
+      sync_receipt_constraints: 0,
+      sync_receipt_ready_constraints: 0,
     }, ...appliedCatalog, overrides),
   }
   let transaction
@@ -170,6 +175,7 @@ test('estrae solo il corpo del wrapper e conserva commenti e blocchi DO', () => 
   assert.equal(claimMigration.checksum, '77536ef8cf21b120695cd4a6b5bbb47641d8eeea1819f8fbc18c00e6ea66b8ce')
   assert.equal(quotaMigration.checksum, '4db34c88cea6ce797e9fab6dfd7906d4bb5da61ac5cad49b43ec232129de2cf9')
   assert.equal(ownerMigration.checksum, createHash('sha256').update(ownerSchema).digest('hex'))
+  assert.equal(syncReceiptMigration.checksum, createHash('sha256').update(syncReceiptSchema).digest('hex'))
   assert.match(referenceMigration.sql, /CREATE SCHEMA myllo_v1;/)
   assert.match(referenceMigration.sql, /DO \$\$\nDECLARE/)
   for (const migration of migrations) {
@@ -238,6 +244,7 @@ test('rifiuta mutazioni dei checksum, buchi, migrazioni sconosciute e divergenze
   const fourth = receipt(claimMigration)
   const fifth = receipt(quotaMigration)
   const sixth = receipt(ownerMigration)
+  const seventh = receipt(syncReceiptMigration)
   for (const options of [
     { database: 'production' },
     { applied: [{ ...first, sha256: 'a'.repeat(64) }] },
@@ -246,12 +253,14 @@ test('rifiuta mutazioni dei checksum, buchi, migrazioni sconosciute e divergenze
     { applied: [first, second, third, { ...fourth, sha256: 'a'.repeat(64) }] },
     { applied: [first, second, third, fourth, { ...fifth, sha256: 'a'.repeat(64) }] },
     { applied: [first, second, third, fourth, fifth, { ...sixth, sha256: 'a'.repeat(64) }] },
-    { applied: [first, second, third, fourth, fifth, sixth, { migration_id: '007-future', sha256: 'a'.repeat(64) }] },
+    { applied: [first, second, third, fourth, fifth, sixth, { ...seventh, sha256: 'a'.repeat(64) }] },
+    { applied: [first, second, third, fourth, fifth, sixth, seventh, { migration_id: '008-future', sha256: 'a'.repeat(64) }] },
     { applied: [second] },
     { applied: [first, third] },
     { applied: [first, second, fourth] },
     { applied: [first, second, third, fifth] },
     { applied: [first, second, third, fourth, sixth] },
+    { applied: [first, second, third, fourth, fifth, seventh] },
     { applied: [first], overrides: { reference_tables: 1 } },
     { applied: [first], overrides: { pdf_functions: 1 } },
     { applied: [first, second], overrides: { pdf_ready_functions: 1 } },
@@ -281,6 +290,9 @@ test('rifiuta mutazioni dei checksum, buchi, migrazioni sconosciute e divergenze
     { applied: [first, second, third, fourth, fifth, sixth], overrides: { owner_lookup_functions: 2 } },
     { applied: [first, second, third, fourth, fifth, sixth], overrides: { owner_lookup_ready_functions: 0 } },
     { applied: [first, second, third, fourth, fifth, sixth], overrides: { owner_lookup_policy_ready: false } },
+    { applied: [first, second, third, fourth, fifth, sixth], overrides: { sync_receipt_constraints: 1 } },
+    { applied: migrations.map(receipt), overrides: { sync_receipt_constraints: 3 } },
+    { applied: migrations.map(receipt), overrides: { sync_receipt_ready_constraints: 3 } },
     { overrides: { schema_present: true } },
     { overrides: { ledger_present: true } },
   ]) {
@@ -410,6 +422,24 @@ test('applica i file reali in un PostgreSQL incorporato e rileva un permesso cam
     await db.exec('CREATE POLICY owner_drift ON myllo_v1.workspace_member FOR SELECT TO myllo_owner_lookup_owner USING (true)')
     await assert.rejects(execute('check'), /migrazione 006/)
     await db.exec('DROP POLICY owner_drift ON myllo_v1.workspace_member')
+
+    const changeCommit = 'ALTER TABLE myllo_v1.change_commit'
+    const appliedReceipt = 'change_commit_applied_receipt'
+    const lookupKey = 'FOREIGN KEY (workspace_id, recovery_epoch, operation_id, through_sequence) '
+      + 'REFERENCES myllo_v1.command_receipt(workspace_id, recovery_epoch, operation_id, committed_through)'
+    await db.exec(`${changeCommit} ALTER CONSTRAINT ${appliedReceipt} NOT DEFERRABLE`)
+    await assert.rejects(execute('check'), /migrazione 007/)
+    await db.exec(`${changeCommit} DROP CONSTRAINT ${appliedReceipt}`)
+    await db.exec(`${changeCommit} ADD CONSTRAINT ${appliedReceipt} ${lookupKey} DEFERRABLE INITIALLY DEFERRED NOT VALID`)
+    await assert.rejects(execute('check'), /migrazione 007/)
+    await db.exec(`${changeCommit} VALIDATE CONSTRAINT ${appliedReceipt}`)
+
+    const receiptTable = 'ALTER TABLE myllo_v1.command_receipt'
+    const pdfClaimScope = 'command_receipt_pdf_claim_has_no_feed'
+    await db.exec(`${receiptTable} DROP CONSTRAINT ${pdfClaimScope}, ADD CONSTRAINT ${pdfClaimScope} CHECK (true)`)
+    await assert.rejects(execute('check'), /migrazione 007/)
+    await db.exec(`${receiptTable} DROP CONSTRAINT ${pdfClaimScope}, ADD CONSTRAINT ${pdfClaimScope}
+        CHECK (committed_through IS NULL OR operation_family NOT IN ('pdf_upload_reserve','pdf_upload_complete'))`)
     assert.deepEqual(await execute('check'), { status: 'applied', changed: false })
   })
 ))
@@ -428,7 +458,7 @@ test('aggiorna uno schema 005 con dati e conserva le ricevute precedenti anche d
       );
       INSERT INTO myllo_v1.workspace (id) VALUES ('00000000-0000-4000-8000-000000000001');
     `)
-    const previousMigrations = migrations.slice(0, -1)
+    const previousMigrations = migrations.slice(0, 5)
     for (const migration of previousMigrations) {
       await db.query(`INSERT INTO myllo_migrations.schema_migration (migration_id, sha256, applied_at)
         VALUES ($1, $2, '2026-12-01T00:00:00Z')`, [migration.id, migration.checksum])
@@ -438,14 +468,15 @@ test('aggiorna uno schema 005 con dati e conserva le ricevute precedenti anche d
     assert.deepEqual(await execute('check'), { status: 'pending', changed: false })
 
     const broken = prepareMigration(ownerSchema.replace(/COMMIT;\s*$/u, 'SELECT 1 / 0; COMMIT;'), ownerMigration.id)
-    await assert.rejects(execute('apply', [...previousMigrations, broken]), /division by zero/)
+    await assert.rejects(execute('apply', [...previousMigrations, broken, syncReceiptMigration]), /division by zero/)
     assert.deepEqual((await queryReceipts()).rows, prior)
     assert.deepEqual(await execute('check'), { status: 'pending', changed: false })
 
     assert.deepEqual(await execute('apply'), { status: 'applied', changed: true })
     const { rows: updated } = await queryReceipts()
-    assert.deepEqual(updated.slice(0, -1), prior)
-    assert.equal(updated.at(-1).sha256, ownerMigration.checksum)
+    assert.deepEqual(updated.slice(0, 5), prior)
+    assert.deepEqual(updated.slice(5).map(({ migration_id, sha256 }) => ({ migration_id, sha256 })),
+      [ownerMigration, syncReceiptMigration].map(receipt))
     assert.equal((await db.query('SELECT count(*)::integer AS total FROM myllo_v1.workspace')).rows[0].total, 1)
   })
 ))
