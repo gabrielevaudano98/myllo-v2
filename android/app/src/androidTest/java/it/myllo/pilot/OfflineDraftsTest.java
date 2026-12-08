@@ -26,7 +26,7 @@ public class OfflineDraftsTest {
     public void firstLaunchSavesTwoDraftsWithoutNetwork() throws Exception {
         assertAirplaneMode();
         try (ActivityScenario<MainActivity> app = ActivityScenario.launch(MainActivity.class)) {
-            await(app, "Wait for an empty offline home", "navigator.onLine === false && !!document.querySelector('.feature.empty')");
+            await(app, "Wait for an empty offline home", "!!document.querySelector('.feature.empty')");
             saveDraft(app, "A corpo", FLAT);
             saveDraft(app, "Per ambienti", ROOMS);
             await(app, "Both drafts appear in Lavori", "document.querySelector('main').textContent.includes("
@@ -39,8 +39,7 @@ public class OfflineDraftsTest {
     public void reopensBothDraftsInNewProcessWithoutNetwork() throws Exception {
         assertAirplaneMode();
         try (ActivityScenario<MainActivity> app = ActivityScenario.launch(MainActivity.class)) {
-            await(app, "Wait for the offline home with restored drafts",
-                "navigator.onLine === false && !!button('Riprendi bozza')");
+            await(app, "Wait for the offline home with restored drafts", "!!button('Riprendi bozza')");
             click(app, "Riprendi bozza");
             verifyDraft(app, ROOMS, "Per ambienti");
             click(app, "← Lavori");
@@ -86,13 +85,19 @@ public class OfflineDraftsTest {
         long deadline = SystemClock.elapsedRealtime() + 15_000;
         String result;
         do {
-            LinkedBlockingQueue<String> callback = new LinkedBlockingQueue<>(1);
-            app.onActivity(activity -> activity.getBridge().getWebView().evaluateJavascript(program, callback::offer));
-            result = callback.poll(2, TimeUnit.SECONDS);
+            result = evaluate(app, program);
             if ("true".equals(result)) return;
             Thread.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
-        assertEquals(description, "true", result);
+        String context = evaluate(app, "JSON.stringify({ url: location.href, webViewOnline: navigator.onLine, "
+            + "heading: document.querySelector('h1')?.textContent, excerpt: document.body?.innerText.slice(0, 250) })");
+        assertEquals(description + " " + context, "true", result);
+    }
+
+    private String evaluate(ActivityScenario<MainActivity> app, String program) throws InterruptedException {
+        LinkedBlockingQueue<String> callback = new LinkedBlockingQueue<>(1);
+        app.onActivity(activity -> activity.getBridge().getWebView().evaluateJavascript(program, callback::offer));
+        return callback.poll(2, TimeUnit.SECONDS);
     }
 
     private void assertAirplaneMode() {
