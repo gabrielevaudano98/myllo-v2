@@ -1,0 +1,30 @@
+:root {
+  color-scheme: light;
+  --canvas: #f6f8f1;
+  --surface: #fff;
+  --fill: #e9eee2;
+  --ink: #14251b;
+  --muted: #435548;
+  --accent: #d9f63e;
+  --divider: #dbe3d7;
+  --focus: #365728;
+  --error: #8d2923;
+  --error-bg: #f8e4df;
+  --scrim: #14251b88;
+  --font-ui: Archivo, system-ui, sans-serif;
+  --font-data: "IBM Plex Mono", monospace;
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s8: 32px;
+  --s10: 40px;
+  --s12: 48px;
+  --r-control: 12px;
+  --r-group: 20px;
+  --r-feature: 28px;
+  --touch: 48px;
+  --content: 72rem;
+}

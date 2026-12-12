@@ -1,0 +1,64 @@
+name: Android offline pilot
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/android-offline.yml
+      - android/**
+      - src/**
+      - scripts/test-android-offline.sh
+      - capacitor.config.ts
+      - package*.json
+      - vite.config.ts
+      - index.html
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-offline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  first-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the tested commit
+        shell: bash
+        run: |
+          object_format=sha1
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            object_format=sha256
+          fi
+          git init --object-format="$object_format"
+          git fetch --no-tags --depth=1 "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build APK and test APK
+        run: |
+          npm ci
+          npm run build
+          npx cap sync android
+          cd android
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Enable KVM access on the runner
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod 0660 /dev/kvm
+      - name: Install fresh and verify drafts in airplane mode
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash scripts/test-android-offline.sh

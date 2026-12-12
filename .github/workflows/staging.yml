@@ -1,0 +1,92 @@
+name: Deploy staging preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vercel-staging
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    # Dispatch only from the reviewed default branch; there is no pull_request trigger.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+      VERCEL_CLI_VERSION: ${{ vars.VERCEL_CLI_VERSION }}
+    steps:
+      - name: Check staging configuration
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$VERCEL_TOKEN" || { echo "Configure VERCEL_TOKEN in the staging environment." >&2; exit 1; }
+          test -n "$VERCEL_ORG_ID" || { echo "Configure the VERCEL_ORG_ID repository variable." >&2; exit 1; }
+          test -n "$VERCEL_PROJECT_ID" || { echo "Configure the VERCEL_PROJECT_ID repository variable." >&2; exit 1; }
+          [[ "$VERCEL_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]] || {
+            echo "Set VERCEL_CLI_VERSION to a reviewed exact version (no range or latest tag)." >&2
+            exit 1
+          }
+
+      - name: Check out the dispatched commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          object_format=sha1
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            object_format=sha256
+          fi
+          git init --object-format="$object_format"
+          git fetch --no-tags --depth=1 "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build and typecheck
+        run: npm run build
+
+      - name: Install reviewed Vercel CLI
+        shell: bash
+        run: npm install --global "vercel@${VERCEL_CLI_VERSION:?Set VERCEL_CLI_VERSION to a reviewed exact version}"
+
+      - name: Pull preview environment
+        run: vercel pull --yes --environment=preview
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+
+      - name: Build Vercel preview
+        run: vercel build
+
+      - name: Deploy preview without a production alias
+        shell: bash
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          NO_COLOR: 1
+        run: |
+          set -euo pipefail
+          output_file="${RUNNER_TEMP}/vercel-deploy.log"
+          vercel deploy --prebuilt --yes | tee "$output_file"
+          deployment_url="$(grep -Eo 'https://[A-Za-z0-9.-]+\.vercel\.app' "$output_file" | tail -n 1)"
+          test -n "$deployment_url" || { echo "Vercel did not return a deployment URL." >&2; exit 1; }
+          DEPLOYMENT_URL="$deployment_url" node --input-type=module -e '
+            const value = process.env.DEPLOYMENT_URL;
+            const url = new URL(value);
+            if (url.protocol !== "https:" || url.origin !== value || !url.hostname.endsWith(".vercel.app")) process.exit(1);
+          '
+          echo "Staging preview: $deployment_url" >> "$GITHUB_STEP_SUMMARY"
