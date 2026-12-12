@@ -9,9 +9,13 @@ function canonicalBase64url(value: string) {
 }
 
 export function createSyncCursorToken(key: Uint8Array, route: 'changes' | 'bootstrap') {
-  if (key.byteLength < 32) throw new RangeError('Sync cursor keys require at least 32 bytes')
+  return createSyncSignedToken(key, `${route}:cursor`)
+}
+
+export function createSyncSignedToken(key: Uint8Array, purpose: 'changes:cursor' | 'bootstrap:cursor' | 'write-lease') {
+  if (key.byteLength < 32) throw new RangeError('Sync signing keys require at least 32 bytes')
   const secret = Buffer.from(key)
-  const domain = `myllo:v1:sync:${route}:cursor\0`
+  const domain = `myllo:v1:sync:${purpose}\0`
   const sign = (body: string) => createHmac('sha256', secret).update(domain).update(body).digest()
 
   return {

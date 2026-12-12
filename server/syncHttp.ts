@@ -1,6 +1,6 @@
 import { requireSession, WorkspaceError, type SessionVerifier, type VerifiedSession } from './workspace.ts'
 
-export type SyncReadAccess = {
+export type SyncHttpAccess = {
   verifySession: SessionVerifier
   browserOrigins: ReadonlySet<string>
   clock?: () => number
@@ -13,7 +13,7 @@ const privateHeaders = {
   'x-robots-tag': 'noindex, nofollow',
 }
 
-export function syncReadProblem(status: number, code: string, title: string) {
+export function syncHttpProblem(status: number, code: string, title: string) {
   return Response.json({ type: 'about:blank', title, status, code }, {
     status,
     headers: {
@@ -24,8 +24,8 @@ export function syncReadProblem(status: number, code: string, title: string) {
   })
 }
 
-export function syncReadJson(body: object) {
-  return Response.json(body, { headers: privateHeaders })
+export function syncHttpJson(body: object, status = 200) {
+  return Response.json(body, { headers: privateHeaders, status })
 }
 
 function authenticationRequest(request: Request, url: URL, browserOrigins: ReadonlySet<string>) {
@@ -40,11 +40,11 @@ function authenticationRequest(request: Request, url: URL, browserOrigins: Reado
   } else if (headers.has('cookie')) {
     // Same-origin browser GETs can omit Origin. Fetch Metadata is set by the browser.
     if (!browserOrigins.has(url.origin)
-      || (origin === null && headers.get('sec-fetch-site') !== 'same-origin')) throw new WorkspaceError(403)
+      || (origin === null && (request.method !== 'GET' || headers.get('sec-fetch-site') !== 'same-origin'))) throw new WorkspaceError(403)
   } else {
     throw new WorkspaceError(401)
   }
-  return new Request(url, { method: 'GET', headers })
+  return new Request(url, { method: request.method, headers })
 }
 
 export function syncReadQuery<T>(params: URLSearchParams, decode: (token: string) => T | null, defaultLimit: number, maxLimit: number) {
@@ -57,25 +57,25 @@ export function syncReadQuery<T>(params: URLSearchParams, decode: (token: string
   return tokens.length && cursor === null ? null : { limit, cursor }
 }
 
-export function syncReadEndpoint(
-  path: string, { verifySession, browserOrigins, clock = Date.now }: SyncReadAccess,
-  read: (session: VerifiedSession, params: URLSearchParams) => Promise<Response>,
+export function syncHttpEndpoint(
+  path: string, method: 'GET' | 'POST', { verifySession, browserOrigins, clock = Date.now }: SyncHttpAccess,
+  handle: (session: VerifiedSession, request: Request, url: URL) => Promise<Response>,
 ) {
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
     if (url.pathname !== path) return new Response(null, { status: 404, headers: privateHeaders })
-    if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...privateHeaders, allow: 'GET' } })
+    if (request.method !== method) return new Response(null, { status: 405, headers: { ...privateHeaders, allow: method } })
     try {
       const session = await requireSession(authenticationRequest(request, url, browserOrigins), verifySession, clock())
       if (session.workspaceId !== session.workspaceId.toLowerCase()) throw new WorkspaceError(403)
-      const response = await read(session, url.searchParams)
+      const response = await handle(session, request, url)
       if (session.expiresAt <= clock()) throw new WorkspaceError(401)
       return response
     } catch (error) {
       if (error instanceof WorkspaceError) {
-        return syncReadProblem(error.status, error.status === 401 ? 'session_required' : 'workspace_forbidden', error.message)
+        return syncHttpProblem(error.status, error.status === 401 ? 'session_required' : 'workspace_forbidden', error.message)
       }
-      return syncReadProblem(503, 'service_unavailable', 'Servizio temporaneamente non disponibile.')
+      return syncHttpProblem(503, 'service_unavailable', 'Servizio temporaneamente non disponibile.')
     }
   }
 }
