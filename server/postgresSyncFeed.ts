@@ -1,4 +1,4 @@
-import type { RunTransaction } from './postgresWorkspace.ts'
+import { readPostgresSyncScope, type RunTransaction } from './postgresWorkspace.ts'
 import { syncEntities, syncLimits } from './sync.ts'
 import type { SyncFeedCursor } from './syncFeedCursor.ts'
 import { uuid, type VerifiedSession } from './workspace.ts'
@@ -18,7 +18,6 @@ export type FeedPageResult =
 
 export type ReadSyncFeed = (session: VerifiedSession, cursor: SyncFeedCursor | null, limit: number) => Promise<FeedPageResult>
 
-type FeedWindow = { recoveryEpoch: string; first: string; last: string }
 type GroupMetadata = { commitId: string; firstSequence: string; throughSequence: string; eventBytes: string }
 type EventRow = { operationId: string; sequence: string; event: unknown }
 
@@ -49,30 +48,18 @@ function isEvent(event: unknown, sequence: string): event is Record<string, unkn
 
 export function postgresSyncFeed(run: RunTransaction): ReadSyncFeed {
   return async (session, cursor, limit) => {
-    if (!session.issuer || !session.subject || !uuid.test(session.workspaceId)) return { kind: 'not_authorized' }
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) return { kind: 'invalid_cursor' }
     if (cursor && (!/^(0|[1-9][0-9]{0,18})$/.test(cursor.sequence)
       || BigInt(cursor.sequence) > 9_223_372_036_854_775_807n)) return { kind: 'invalid_cursor' }
 
     return run(async tx => {
-      // Membership, the retained range and its events must share one snapshot.
-      await tx.query('set transaction isolation level repeatable read, read only')
-      await tx.query("select set_config('app.workspace_id', $1, true)", [session.workspaceId])
-      const { rows: [window] } = await tx.query<FeedWindow>(`
-        select w.recovery_epoch::text as "recoveryEpoch",
-               w.first_retained_change::text as first, w.last_change::text as last
-        from myllo_v1.login_identity i
-        join myllo_v1.workspace_member m on m.principal_id = i.principal_id
-        join myllo_v1.workspace w on w.id = m.workspace_id
-        where i.issuer = $1 and i.subject = $2 and w.id = $3
-          and m.role = 'owner' and m.revoked_at is null
-      `, [session.issuer, session.subject, session.workspaceId])
+      const window = await readPostgresSyncScope(tx, session)
       if (!window) return { kind: 'not_authorized' }
       if (cursor && cursor.workspaceId !== session.workspaceId) return { kind: 'invalid_cursor' }
 
       const recoveryEpoch = window.recoveryEpoch
-      const floor = BigInt(window.first) - 1n
-      const head = BigInt(window.last)
+      const floor = BigInt(window.firstRetained) - 1n
+      const head = BigInt(window.sequence)
       const sequence = cursor?.sequence ?? '0'
       const after = BigInt(sequence)
 
